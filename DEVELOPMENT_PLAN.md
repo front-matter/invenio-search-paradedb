@@ -273,13 +273,57 @@ Done:
   `percolate`. Aggregations raise 400 until phase 4.
 
 ### Phase 4: aggregations (facets and stats)
-- `terms` (with `size`, `order`, `min_doc_count`), `filter`/`filters`,
-  `nested`/`reverse_nested`, `range`, `date_histogram` (calendar intervals),
-  `cardinality`, `sum`/`avg`/`min`/`max`, `top_hits`, and sub-aggregations.
-  - First, plain SQL `GROUP BY` over the BM25-filtered rowset.
-  - Then, ParadeDB fast-field aggregates where they apply.
-- Check against `invenio-records-resources` facets and the `invenio-stats`
-  aggregators/queries.
+What the v14 modules request:
+- **RDM facets:** `terms`; nested `terms` (`NestedTermsFacet`, and
+  `CombinedTermsFacet` with a regex `include`); `date_histogram` on the
+  `date_range` field `publication_date_range` (`calendar_interval: year`,
+  `min_doc_count: 0`, `hard_bounds`); `sum`/`cardinality` community metrics;
+  `terms` on `type.id` in vocabularies
+- **invenio-stats:** `terms` with partitioned `include`; `top_hits` (size 1,
+  sorted, `_source` needed); `cardinality`; `sum`; `max`; `date_histogram`
+  with the legacy `interval`
+
+pg_search 0.27 has `pdb.agg(jsonb)`, Tantivy's Elasticsearch-style
+aggregations on fast fields, run as a ParadeDB Aggregate Scan:
+- **Works:** `terms` (`size`, `order`, regex `include`/`exclude`,
+  `missing`), `range`, `histogram`, the metrics, and sub-aggregations.
+- **Gaps:** `calendar_interval` is unsupported. Date values come back as µs
+  since 2000-01-01. Missing values appear as a `null` bucket. Normalized
+  keywords give raw keys. `top_hits` can't return `_source` or sort on
+  keywords. `filter` expects ParadeDB's query JSON. Queries with `EXISTS`
+  heap filters are refused.
+
+Done:
+- [x] `aggs.py` chooses a strategy per top-level aggregation:
+  - **ParadeDB pushdown** for single-index trees of terms/range/histogram/
+    metrics on fast fields, when the query has no SQL predicates. Results are
+    fixed up to OpenSearch's format: the `null` bucket is dropped (one extra
+    bucket is fetched to make up for it), date values are converted, range
+    keys and empty range buckets are filled in.
+  - **SQL engine** for everything else. The matched documents are
+    materialized once (only the aggregated values). Each bucket level is a
+    temp table of `(row, parent keys…, key)`; metrics are `GROUP BY`
+    queries. It supports: `terms` (include as regex, list or partition,
+    exclude, missing, order by `_count`/`_key`, normalized keys);
+    `date_histogram` (calendar and fixed intervals, legacy `interval`,
+    `time_zone` (offsets as intervals), `format`, `min_doc_count` 0 gap
+    filling, `hard_bounds`/`extended_bounds`, `date_range` fields counted in
+    every overlapping bucket); `histogram`; `range`/`date_range`;
+    `filter`/`filters`; `missing`; `nested`/`reverse_nested`; `sum`, `avg`,
+    `min`, `max`, `value_count`, `cardinality`, `stats`, `percentiles`;
+    `top_hits` (sort, `_source`); multi-index aggregations.
+  - A refused pushdown falls back to SQL (savepoint).
+- [x] Aggregations see the query and alias filters, but not `post_filter`
+      (invenio-records-resources applies selected facets as `post_filter`).
+- [x] Tests: every pushable aggregation runs both ways and must give
+      identical results. Also covered: the RDM facet set on the real v14
+      record mapping, and the StatAggregator and stats-query request shapes.
+- First numbers (20k docs, laptop): bulk indexing ~2,000 docs/s; facets with
+  pushdown ~70 ms; the same facets through the SQL engine 270–480 ms; plain
+  search ~67 ms.
+- Not supported: `composite`, `significant_terms`, `geo_*`, pipeline
+  aggregations, scripts, `global`, terms ordered by a sub-aggregation in the
+  SQL engine.
 
 ### Phase 5: InvenioRDM v14 integration
 - Run the `invenio-app-rdm` v14 test suite with `SEARCH_BACKEND="paradedb"`
