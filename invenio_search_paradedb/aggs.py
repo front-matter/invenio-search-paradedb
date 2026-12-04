@@ -394,6 +394,9 @@ class Aggregator:
 
     def _fix_tantivy(self, agg: Agg, target: AggTarget, value: dict[str, Any]) -> dict:
         """Turn a Tantivy result into OpenSearch's format."""
+        if value is None:
+            # pdb.agg returns NULL (not an empty result) for an empty table
+            return self._empty(agg)
         spec = self._spec(target, agg.params["field"])
         assert spec is not None
         if agg.type == "terms":
@@ -408,7 +411,7 @@ class Aggregator:
                     out["key_as_string"] = bucket["key_as_string"]
                 for child in agg.children:
                     out[child.name] = self._fix_tantivy(
-                        child, target, bucket[child.name]
+                        child, target, bucket.get(child.name)
                     )
                 fixed.append(out)
             return {
@@ -431,7 +434,7 @@ class Aggregator:
                 out["doc_count"] = bucket.get("doc_count", 0)
                 for child in agg.children:
                     out[child.name] = (
-                        self._fix_tantivy(child, target, bucket[child.name])
+                        self._fix_tantivy(child, target, bucket.get(child.name))
                         if child.name in bucket
                         else self._empty(child)
                     )
@@ -447,7 +450,7 @@ class Aggregator:
                 }
                 for child in agg.children:
                     out[child.name] = self._fix_tantivy(
-                        child, target, bucket[child.name]
+                        child, target, bucket.get(child.name)
                     )
                 fixed.append(out)
             return {"buckets": fixed}

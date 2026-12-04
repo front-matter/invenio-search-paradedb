@@ -530,3 +530,23 @@ def test_multi_index_aggregations(client: ParadeDBClient) -> None:
         ("a", 2, 3.0),
         ("b", 1, 3.0),
     ]
+
+
+def test_empty_index(client: ParadeDBClient) -> None:
+    """pdb.agg returns NULL for a table without rows."""
+    client.indices.create(index="empty", body=BODY)
+    agg = {
+        "t": {
+            "terms": {"field": "type"},
+            "aggs": {"inner": {"terms": {"field": "tags"}}},
+        },
+        "s": {"sum": {"field": "views"}},
+        "r": {"range": {"field": "views", "ranges": [{"to": 5}]}},
+    }
+    for pushdown in (True, False):
+        client.aggregation_pushdown = pushdown
+        result = client.search(index="empty", body={"aggs": agg})["aggregations"]
+        assert result["t"]["buckets"] == []
+        assert result["s"] == {"value": 0.0}
+        assert [b["doc_count"] for b in result["r"]["buckets"]] == [0]
+    client.aggregation_pushdown = True
