@@ -333,8 +333,10 @@ Done:
 ### Phase 5: InvenioRDM v14 integration
 - Run the `invenio-app-rdm` v14 test suite with `SEARCH_BACKEND="paradedb"`
   and track pass rates per module.
-- A demo instance: `invenio-cli` services file without OpenSearch, plus
-  `invenio index init` and `rdm-records demo`. Check search UI, facets,
+- A demo instance: [invenio-rdm-starter](https://github.com/front-matter/invenio-rdm-starter)
+  (branch `feat/paradedb`), with the db service on the ParadeDB image
+  (pg_search installed in `POSTGRES_DB`), `INVENIO_SEARCH_BACKEND=paradedb`, and
+  OpenSearch only in the `opensearch` Compose profile. Check search UI, facets,
   communities, requests, users and stats.
 - Performance: index 100k and 1M records, compare search latency against
   OpenSearch 2, and measure bulk throughput (target: reindex 1M records in
@@ -352,7 +354,9 @@ install without the backend interface.
 - [x] Version 0.1.0 in the repository (`CHANGES.md`); not tagged or published.
 - [x] Upstream PR
       [inveniosoftware/invenio-search#251](https://github.com/inveniosoftware/invenio-search/pull/251)
-      (feature + docs; the upstream suite passes on Python 3.11 and 3.14).
+      (feature + docs; upstream CI passed on Python 3.11, 3.14 and 3.15).
+      Closed for now (2026-12-04), to be reopened later. Until then
+      deployments use the fork branch from GitHub.
 - [ ] PR merged and released upstream. Then raise the dependency to that
       release, drop `[tool.uv.sources]`, and tag and publish 0.1.0 on PyPI.
 
