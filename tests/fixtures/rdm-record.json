@@ -21,7 +21,8 @@
     "files": "public",
     "embargo": {
       "active": false
-    }
+    },
+    "status": "open"
   },
   "files": {
     "enabled": true,
@@ -126,7 +127,10 @@
         }
       }
     ],
-    "publisher": "Zenodo"
+    "publisher": "Zenodo",
+    "combined_subjects": [
+      "custom::Machine learning"
+    ]
   },
   "stats": {
     "this_version": {

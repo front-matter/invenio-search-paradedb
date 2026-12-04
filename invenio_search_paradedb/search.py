@@ -20,6 +20,7 @@ import structlog
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from .aggs import Agg, Aggregator, AggTarget, parse_aggs
 from .catalog import IndexRecord, split_names
 from .ddl import SCROLLS_TABLE
 from .exceptions import MapperParsingError, UnsupportedQueryError
@@ -138,6 +139,10 @@ class _Plan:
     sort: list[SortKey]
     sort_types: list[str]
     score_sorted: bool
+    # per table: (ordinal, target, compiler, predicate without post_filter)
+    agg_targets: list[tuple[int, _Target, QueryCompiler, str, bool]] = field(
+        default_factory=list
+    )
 
 
 class Searcher:
@@ -197,6 +202,7 @@ class Searcher:
         """
         params = Params()
         compiled: list[tuple[int, _Target, str, list[tuple[str, str | None]]]] = []
+        agg_targets: list[tuple[int, _Target, QueryCompiler, str, bool]] = []
         sort_types: list[str | None] = [None] * len(sort)
         for ordinal, target in enumerate(targets):
             if after_doc is not None and ordinal < after_doc[0]:
@@ -206,14 +212,24 @@ class Searcher:
             try:
                 node = compiler.compile(body.get("query"))
                 extra = [compiler.compile(f) for f in target.filters]
-                if body.get("post_filter"):
-                    extra.append(compiler.compile(body["post_filter"]))
+                post = (
+                    compiler.compile(body["post_filter"])
+                    if body.get("post_filter")
+                    else None
+                )
             except (UnsupportedQueryError, MapperParsingError) as exc:
                 raise search_error(
                     400, "query_shard_exception", str(exc), index=name
                 ) from exc
             if extra:
                 node = combine([node], extra, [], [], 0)
+            # aggregations see the query, but not the post_filter
+            agg_node = node if node.pdb is not None else Node(pdb=ALL.pdb, sql=node.sql)
+            agg_targets.append(
+                (ordinal, target, compiler, agg_node.predicate(), agg_node.sql is None)
+            )
+            if post is not None:
+                node = combine([node], [post], [], [], 0)
             if node.pdb is None:
                 node = Node(pdb=ALL.pdb, sql=node.sql)
             keys = [self._sort_expr(target, key, params) for key in sort]
@@ -253,7 +269,7 @@ class Searcher:
             selects.append(f"SELECT {', '.join(columns)} FROM {table} WHERE {where}")
             counts.append(f"FROM {table} WHERE {where}")
         score_sorted = not sort or sort[0].field == "_score"
-        return _Plan(selects, counts, params, sort, resolved, score_sorted)
+        return _Plan(selects, counts, params, sort, resolved, score_sorted, agg_targets)
 
     def _sort_expr(
         self, target: _Target, key: SortKey, params: Params
@@ -529,14 +545,13 @@ class Searcher:
                         f"[{key}] is not supported by ParadeDB",
                     )
                 body.pop(key)
-            elif key in ("aggs", "aggregations") and body[key]:
-                if strict:
-                    raise search_error(
-                        400,
-                        "parsing_exception",
-                        "aggregations are not supported yet (phase 4)",
-                    )
-                body.pop(key)
+        try:
+            aggs = parse_aggs(body.pop("aggs", None) or body.pop("aggregations", None))
+        except UnsupportedQueryError as exc:
+            if strict:
+                raise search_error(400, "parsing_exception", str(exc)) from exc
+            log.warning("unsupported aggregation ignored", error=str(exc))
+            aggs = []
 
         size = int(body.get("size", 10))
         offset = int(body.get("from", 0))
@@ -581,6 +596,13 @@ class Searcher:
                 len(targets),
                 start,
             )
+            if aggs:
+                try:
+                    response["aggregations"] = self._aggregate(conn, plan, aggs, now)
+                except UnsupportedQueryError as exc:
+                    raise search_error(
+                        400, "illegal_argument_exception", str(exc)
+                    ) from exc
             if params.get("scroll") is not None:
                 response["_scroll_id"] = self._open_scroll(
                     conn,
@@ -594,6 +616,56 @@ class Searcher:
                     now,
                 )
         return response
+
+    def _aggregate(
+        self, conn: Connection, plan: _Plan, aggs: list[Agg], now: datetime
+    ) -> dict[str, Any]:
+        """Evaluate aggregations over the documents the query matched."""
+        targets = []
+        tables: dict[int, tuple[str, str]] = {}
+        for ordinal, target, compiler, where, pure in plan.agg_targets:
+            table = self.catalog.table(target.record.table_name)
+            tables[ordinal] = (target.record.name, table)
+
+            def compile_filter(
+                query: dict[str, Any], c: QueryCompiler = compiler
+            ) -> str:
+                return c.compile(query).predicate()
+
+            targets.append(
+                AggTarget(
+                    ordinal,
+                    target.record.name,
+                    table,
+                    target.layout,
+                    where,
+                    compile_filter,
+                    pure,
+                )
+            )
+
+        def fetch_docs(keys: list[tuple[int, str]]) -> dict[tuple[int, str], Any]:
+            by_table: dict[int, list[str]] = {}
+            for ordinal, doc_id in keys:
+                by_table.setdefault(ordinal, []).append(doc_id)
+            docs = {}
+            for ordinal, ids in by_table.items():
+                name, table = tables[ordinal]
+                for row in conn.execute(
+                    text(f"SELECT id, doc, version FROM {table} WHERE id = ANY(:ids)"),
+                    {"ids": ids},
+                ):
+                    docs[(ordinal, row.id)] = (name, row.doc, row.version)
+            return docs
+
+        return Aggregator(
+            conn,
+            targets,
+            plan.params,
+            now,
+            fetch_docs,
+            pushdown=self.client.aggregation_pushdown,
+        ).run(aggs)
 
     def _response(
         self,

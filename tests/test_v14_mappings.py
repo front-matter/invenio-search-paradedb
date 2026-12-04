@@ -7,6 +7,7 @@ intended translator change with ``UPDATE_SNAPSHOTS=1 uv run pytest``.
 
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -156,3 +157,74 @@ def test_rdm_record_search(client: ParadeDBClient) -> None:
     got = client.get(index="rdmrecords-records", id="abcd-1234")
     assert got["_version"] == 3
     assert got["_source"]["metadata"]["title"] == "Deep learning for cat detection"
+
+
+@pytest.mark.paradedb
+def test_rdm_facets(client: ParadeDBClient) -> None:
+    """The aggregations RDM's search page requests (RDM_FACETS)."""
+    path = V14 / "invenio-rdm-records/mappings/rdmrecords/records/record-v7.0.0.json"
+    client.indices.create(index="rdmrecords-records", body=v14_body(path))
+    record = json.loads(RDM_RECORD.read_text())
+    client.index(index="rdmrecords-records", id=record["id"], body=record)
+    other = json.loads(RDM_RECORD.read_text())
+    other["id"] = "x2"
+    other["access"]["status"] = "restricted"
+    other["metadata"]["publication_date_range"] = {"gte": "2023-01-01"}
+    other["metadata"]["resource_type"]["props"] = {"type": "dataset"}
+    client.index(index="rdmrecords-records", id="x2", body=other)
+
+    aggs = {
+        "access_status": {"terms": {"field": "access.status"}},
+        "file_type": {"terms": {"field": "files.types"}},
+        "language": {"terms": {"field": "metadata.languages.id"}},
+        "resource_type": {  # NestedTermsFacet
+            "terms": {"field": "metadata.resource_type.props.type"},
+            "aggs": {
+                "inner": {"terms": {"field": "metadata.resource_type.props.subtype"}}
+            },
+        },
+        "subject_combined": {  # CombinedTermsFacet
+            "terms": {"field": "metadata.subjects.scheme"},
+            "aggs": {
+                "inner_custom": {
+                    "terms": {
+                        "field": "metadata.combined_subjects",
+                        "include": "custom::.*",
+                    }
+                }
+            },
+        },
+        "publication_date": {  # DateFacet
+            "date_histogram": {
+                "field": "metadata.publication_date_range",
+                "calendar_interval": "year",
+                "format": "yyyy",
+                "min_doc_count": 0,
+                "hard_bounds": {"min": "1800", "max": "now/y"},
+            }
+        },
+    }
+    result = client.search(
+        index="rdmrecords-records",
+        body={"query": {"match_all": {}}, "aggs": aggs, "size": 10},
+    )["aggregations"]
+
+    def keys(agg: dict) -> list:
+        return [(b["key"], b["doc_count"]) for b in agg["buckets"]]
+
+    assert keys(result["access_status"]) == [("open", 1), ("restricted", 1)]
+    assert keys(result["file_type"]) == [("pdf", 2)]
+    assert keys(result["language"]) == [("eng", 2)]
+    assert keys(result["resource_type"]) == [("dataset", 1), ("publication", 1)]
+    publication = result["resource_type"]["buckets"][1]
+    assert keys(publication["inner"]) == [("publication-article", 1)]
+    custom = result["subject_combined"]["buckets"][0]
+    assert keys(custom["inner_custom"]) == [("custom::Machine learning", 2)]
+    years = [
+        (b["key_as_string"], b["doc_count"])
+        for b in result["publication_date"]["buckets"]
+    ]
+    # 2025 (June) for the first record; 2023 until now for the open range
+    assert years[0] == ("2023", 1)
+    assert ("2025", 2) in years
+    assert years[-1][0] == str(datetime.now().year)

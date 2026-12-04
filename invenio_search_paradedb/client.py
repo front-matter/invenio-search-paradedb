@@ -95,6 +95,8 @@ class ParadeDBClient:
         self.engine = engine
         self.schema = schema
         self.strict = strict
+        # Evaluate eligible aggregations inside ParadeDB (pdb.agg).
+        self.aggregation_pushdown = True
         self.catalog = Catalog(engine, schema)
         self.indices = IndicesClient(self)
         self.cluster = ClusterClient(self)

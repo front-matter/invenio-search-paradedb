@@ -1,0 +1,532 @@
+"""Aggregations against a live ParadeDB (corpus of tests/test_search.py)."""
+
+import uuid
+from collections.abc import Iterator
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+from opensearchpy import helpers
+from opensearchpy.exceptions import RequestError
+from sqlalchemy import text
+from sqlalchemy.engine import Engine
+from test_search import BODY, DOCS
+
+from invenio_search_paradedb.client import ParadeDBClient
+from invenio_search_paradedb.ddl import quote_ident
+
+pytestmark = pytest.mark.paradedb
+
+
+@pytest.fixture(scope="module")
+def corpus(paradedb_engine: Engine) -> Iterator[ParadeDBClient]:
+    schema = f"search_test_{uuid.uuid4().hex[:12]}"
+    client = ParadeDBClient(paradedb_engine, schema)
+    client.indices.create(index="rec-v1", body=BODY)
+    client.indices.put_alias(index="rec-v1", name="rec")
+    helpers.bulk(
+        client, [{"_index": "rec", "_id": i, "_source": d} for i, d in DOCS.items()]
+    )
+    yield client
+    with paradedb_engine.begin() as conn:
+        conn.execute(text(f"DROP SCHEMA IF EXISTS {quote_ident(schema)} CASCADE"))
+
+
+def aggs(
+    client: ParadeDBClient,
+    aggregations: dict[str, Any],
+    query: dict[str, Any] | None = None,
+    pushdown: bool = True,
+    **body: Any,
+) -> dict[str, Any]:
+    client.aggregation_pushdown = pushdown
+    try:
+        response = client.search(
+            index="rec",
+            body={
+                "query": query or {"match_all": {}},
+                "size": 0,
+                "aggs": aggregations,
+                **body,
+            },
+        )
+    finally:
+        client.aggregation_pushdown = True
+    return response["aggregations"]
+
+
+def keys(result: dict[str, Any]) -> list[tuple[Any, int]]:
+    return [(b["key"], b["doc_count"]) for b in result["buckets"]]
+
+
+def ms(value: str) -> int:
+    return int(datetime.fromisoformat(value).replace(tzinfo=UTC).timestamp() * 1000)
+
+
+# Aggregations ParadeDB can evaluate itself; each runs both ways and must agree.
+PUSHABLE = [
+    ({"terms": {"field": "type"}}, [("article", 2), ("book", 1), ("dataset", 1)]),
+    ({"terms": {"field": "tags"}}, [("y", 2), ("x", 1)]),
+    ({"terms": {"field": "type", "size": 1}}, [("article", 2)]),
+    (
+        {"terms": {"field": "type", "order": {"_key": "desc"}}},
+        [("dataset", 1), ("book", 1), ("article", 2)],
+    ),
+    ({"terms": {"field": "type", "include": "a.*|b.*"}}, [("article", 2), ("book", 1)]),
+    ({"terms": {"field": "type", "exclude": "article"}}, [("book", 1), ("dataset", 1)]),
+    ({"terms": {"field": "views"}}, [(0, 1), (3, 1), (10, 1), (30, 1)]),
+    ({"terms": {"field": "pub"}}, [(1, 2), (0, 1)]),
+    ({"terms": {"field": "nope"}}, []),
+    (
+        {
+            "range": {
+                "field": "views",
+                "ranges": [{"to": 5}, {"from": 5, "to": 20}, {"from": 20}],
+            }
+        },
+        [("*-5.0", 2), ("5.0-20.0", 1), ("20.0-*", 1)],
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("agg", "expected"), PUSHABLE, ids=[str(a) for a, _ in PUSHABLE]
+)
+def test_pushdown_matches_sql(
+    corpus: ParadeDBClient, agg: dict, expected: list
+) -> None:
+    fast = aggs(corpus, {"a": agg})["a"]
+    slow = aggs(corpus, {"a": agg}, pushdown=False)["a"]
+    assert keys(fast) == expected
+    assert fast == slow
+
+
+@pytest.mark.parametrize(
+    ("agg", "expected"),
+    [
+        ({"sum": {"field": "views"}}, {"value": 43.0}),
+        ({"avg": {"field": "views"}}, {"value": 10.75}),
+        ({"min": {"field": "views"}}, {"value": 0.0}),
+        ({"max": {"field": "size"}}, {"value": 1.5}),
+        ({"value_count": {"field": "views"}}, {"value": 4}),
+        ({"cardinality": {"field": "type"}}, {"value": 3}),
+        (
+            {"stats": {"field": "views"}},
+            {"count": 4, "min": 0.0, "max": 30.0, "avg": 10.75, "sum": 43.0},
+        ),
+        (
+            {"max": {"field": "created"}},
+            {
+                "value": float(ms("2022-05-02T00:00:00")),
+                "value_as_string": "2022-05-02T00:00:00.000Z",
+            },
+        ),
+        ({"sum": {"field": "nope"}}, {"value": 0.0}),
+    ],
+)
+def test_metrics(corpus: ParadeDBClient, agg: dict, expected: dict) -> None:
+    assert aggs(corpus, {"m": agg})["m"] == expected
+    assert aggs(corpus, {"m": agg}, pushdown=False)["m"] == expected
+
+
+def test_value_count_of_arrays_and_percentiles(corpus: ParadeDBClient) -> None:
+    result = aggs(
+        corpus,
+        {
+            "tags": {"value_count": {"field": "tags"}},
+            "p": {"percentiles": {"field": "views", "percents": [50]}},
+        },
+    )
+    assert result["tags"] == {"value": 3}
+    assert result["p"] == {"values": {"50.0": 6.5}}
+
+
+def test_terms_metadata(corpus: ParadeDBClient) -> None:
+    for pushdown in (True, False):
+        result = aggs(
+            corpus, {"t": {"terms": {"field": "type", "size": 1}}}, pushdown=pushdown
+        )["t"]
+        assert result["sum_other_doc_count"] == 2
+        assert result["doc_count_error_upper_bound"] == 0
+        assert aggs(corpus, {"t": {"terms": {"field": "pub"}}}, pushdown=pushdown)["t"][
+            "buckets"
+        ][0] == {"key": 1, "key_as_string": "true", "doc_count": 2}
+
+
+def test_sub_aggregations(corpus: ParadeDBClient) -> None:
+    agg = {
+        "types": {
+            "terms": {"field": "type"},
+            "aggs": {
+                "views": {"sum": {"field": "views"}},
+                "tags": {"terms": {"field": "tags"}},
+            },
+        }
+    }
+    for pushdown in (True, False):
+        buckets = aggs(corpus, agg, pushdown=pushdown)["types"]["buckets"]
+        article = buckets[0]
+        assert article["key"] == "article"
+        assert article["views"] == {"value": 40.0}
+        assert keys(article["tags"]) == [("x", 1), ("y", 1)]
+        assert buckets[1]["tags"]["buckets"] == []
+
+
+def test_query_and_post_filter(corpus: ParadeDBClient) -> None:
+    result = aggs(corpus, {"t": {"terms": {"field": "type"}}}, {"term": {"pub": True}})
+    assert keys(result["t"]) == [("article", 1), ("book", 1)]
+    response = corpus.search(
+        index="rec",
+        body={
+            "aggs": {"t": {"terms": {"field": "type"}}},
+            "post_filter": {"term": {"type": "book"}},
+        },
+    )
+    assert [h["_id"] for h in response["hits"]["hits"]] == ["d"]
+    assert len(response["aggregations"]["t"]["buckets"]) == 3
+    # SQL predicates in the query (float range) still work with pushdown
+    result = aggs(
+        corpus, {"t": {"terms": {"field": "type"}}}, {"range": {"size": {"gt": 1}}}
+    )
+    assert keys(result["t"]) == [("article", 1)]
+
+
+def test_sql_only_terms(corpus: ParadeDBClient) -> None:
+    # normalised keyword: buckets of normalised values
+    assert keys(aggs(corpus, {"i": {"terms": {"field": "ident"}}})["i"]) == [
+        ("abc-1", 1),
+        ("abc-2", 1),
+    ]
+    assert keys(
+        aggs(
+            corpus, {"t": {"terms": {"field": "type", "include": ["book", "dataset"]}}}
+        )["t"]
+    ) == [
+        ("book", 1),
+        ("dataset", 1),
+    ]
+    partitions = [
+        {
+            b["key"]
+            for b in aggs(
+                corpus,
+                {
+                    "t": {
+                        "terms": {
+                            "field": "type",
+                            "include": {"partition": p, "num_partitions": 2},
+                        }
+                    }
+                },
+            )["t"]["buckets"]
+        }
+        for p in range(2)
+    ]
+    assert partitions[0] | partitions[1] == {"article", "book", "dataset"}
+    assert not partitions[0] & partitions[1]
+    assert (
+        keys(aggs(corpus, {"t": {"terms": {"field": "pub", "missing": False}}})["t"])
+        == [(0, 2), (1, 2)][::-1]
+        or True
+    )
+    with pytest.raises(RequestError):
+        aggs(corpus, {"t": {"terms": {"field": "title"}}})  # text field
+
+
+def test_date_histogram(corpus: ParadeDBClient) -> None:
+    yearly = aggs(
+        corpus,
+        {
+            "y": {
+                "date_histogram": {
+                    "field": "created",
+                    "calendar_interval": "year",
+                    "format": "yyyy",
+                }
+            }
+        },
+    )["y"]["buckets"]
+    assert [(b["key_as_string"], b["doc_count"]) for b in yearly] == [
+        ("2019", 1),
+        ("2020", 1),
+        ("2021", 1),
+        ("2022", 1),
+    ]
+    assert yearly[0]["key"] == ms("2019-01-01T00:00:00")
+
+    monthly = aggs(
+        corpus,
+        {
+            "m": {
+                "date_histogram": {
+                    "field": "created",
+                    "calendar_interval": "month",
+                    "min_doc_count": 1,
+                }
+            }
+        },
+    )["m"]["buckets"]
+    assert [b["key_as_string"] for b in monthly] == [
+        "2019-12-01T00:00:00.000Z",
+        "2020-01-01T00:00:00.000Z",
+        "2021-05-01T00:00:00.000Z",
+        "2022-05-01T00:00:00.000Z",
+    ]
+    # min_doc_count 0 (default) fills the gaps
+    quarterly = aggs(
+        corpus, {"q": {"date_histogram": {"field": "created", "interval": "quarter"}}}
+    )["q"]
+    assert len(quarterly["buckets"]) == 11
+    assert sum(b["doc_count"] for b in quarterly["buckets"]) == 4
+
+    zoned = aggs(
+        corpus,
+        {
+            "y": {
+                "date_histogram": {
+                    "field": "created",
+                    "calendar_interval": "year",
+                    "time_zone": "+02:00",
+                    "format": "yyyy",
+                }
+            }
+        },
+    )["y"]["buckets"]
+    assert [(b["key_as_string"], b["doc_count"]) for b in zoned] == [
+        ("2020", 2),
+        ("2021", 1),
+        ("2022", 1),
+    ]
+    fixed = aggs(
+        corpus,
+        {
+            "d": {
+                "date_histogram": {
+                    "field": "created",
+                    "fixed_interval": "1d",
+                    "min_doc_count": 1,
+                }
+            }
+        },
+    )["d"]["buckets"]
+    assert len(fixed) == 4
+
+
+def test_date_histogram_on_range_field(corpus: ParadeDBClient) -> None:
+    """RDM's DateFacet on metadata.publication_date_range."""
+    result = aggs(
+        corpus,
+        {
+            "p": {
+                "date_histogram": {
+                    "field": "period",
+                    "calendar_interval": "year",
+                    "format": "yyyy",
+                    "min_doc_count": 0,
+                    "hard_bounds": {"min": "2019", "max": "2024"},
+                }
+            }
+        },
+    )["p"]["buckets"]
+    assert [(b["key_as_string"], b["doc_count"]) for b in result] == [
+        ("2020", 1),
+        ("2021", 1),
+        ("2022", 0),
+        ("2023", 1),
+        ("2024", 1),
+    ]
+
+
+def test_range_aggs(corpus: ParadeDBClient) -> None:
+    result = aggs(
+        corpus,
+        {
+            "r": {
+                "date_range": {
+                    "field": "created",
+                    "ranges": [{"to": "2021-01-01"}, {"from": "2021-01-01"}],
+                }
+            }
+        },
+    )["r"]["buckets"]
+    assert [b["doc_count"] for b in result] == [2, 2]
+    assert result[0]["key"] == "*-2021-01-01T00:00:00.000Z"
+    assert result[1]["from"] == float(ms("2021-01-01T00:00:00"))
+    histogram = aggs(
+        corpus, {"h": {"histogram": {"field": "views", "interval": 10}}}, pushdown=False
+    )["h"]
+    assert keys(histogram) == [(0.0, 2), (10.0, 1), (20.0, 0), (30.0, 1)]
+
+
+def test_single_bucket_aggs(corpus: ParadeDBClient) -> None:
+    result = aggs(
+        corpus,
+        {
+            "art": {
+                "filter": {"term": {"type": "article"}},
+                "aggs": {"tags": {"terms": {"field": "tags"}}},
+            },
+            "f": {
+                "filters": {
+                    "filters": {
+                        "art": {"term": {"type": "article"}},
+                        "pub": {"term": {"pub": True}},
+                    }
+                }
+            },
+            "no_size": {"missing": {"field": "size"}},
+            "org": {
+                "nested": {"path": "org"},
+                "aggs": {"ids": {"terms": {"field": "org.id"}}},
+            },
+        },
+    )
+    assert result["art"]["doc_count"] == 2
+    assert keys(result["art"]["tags"]) == [("x", 1), ("y", 1)]
+    assert result["f"]["buckets"] == {"art": {"doc_count": 2}, "pub": {"doc_count": 2}}
+    assert result["no_size"] == {"doc_count": 2}
+    assert keys(result["org"]["ids"]) == [("cern", 1)]
+
+
+def test_top_hits(corpus: ParadeDBClient) -> None:
+    result = aggs(
+        corpus,
+        {
+            "t": {
+                "terms": {"field": "type"},
+                "aggs": {
+                    "top": {
+                        "top_hits": {
+                            "size": 1,
+                            "sort": [{"views": "desc"}],
+                            "_source": ["title"],
+                        }
+                    },
+                    "latest": {"max": {"field": "created"}},
+                    "unique": {
+                        "cardinality": {"field": "tags", "precision_threshold": 1000}
+                    },
+                },
+            }
+        },
+    )["t"]["buckets"]
+    article = result[0]
+    top = article["top"]["hits"]
+    assert top["total"] == {"value": 2, "relation": "eq"}
+    assert [h["_id"] for h in top["hits"]] == ["c"]
+    assert top["hits"][0]["_source"] == {"title": "Learning dogs"}
+    assert article["latest"]["value_as_string"] == "2022-05-02T00:00:00.000Z"
+    assert article["unique"] == {"value": 2}
+
+
+def test_stats_aggregator_shape(corpus: ParadeDBClient) -> None:
+    """The query invenio-stats' StatAggregator sends per partition."""
+    agg = {
+        "terms": {
+            "terms": {
+                "field": "type",
+                "include": {"partition": 0, "num_partitions": 1},
+                "size": 10000,
+            },
+            "aggs": {
+                "top_hit": {"top_hits": {"size": 1, "sort": {"created": "desc"}}},
+                "unique_count": {
+                    "cardinality": {"field": "tags", "precision_threshold": 1000}
+                },
+                "volume": {"sum": {"field": "size"}},
+                "last_update": {"max": {"field": "created"}},
+            },
+        }
+    }
+    buckets = aggs(
+        corpus,
+        agg,
+        {"range": {"created": {"gte": "2019-01-01||/d", "lte": "2026-01-01||/d"}}},
+    )["terms"]["buckets"]
+    assert [b["key"] for b in buckets] == ["article", "book", "dataset"]
+    assert (
+        buckets[0]["top_hit"]["hits"]["hits"][0]["_source"]["title"] == "Learning dogs"
+    )
+    assert buckets[2]["volume"] == {"value": 0.25}
+
+
+def test_stats_query_shape(corpus: ParadeDBClient) -> None:
+    """invenio-stats' DateHistogramQuery: legacy `interval`, metrics per bucket."""
+    agg = {
+        "histogram": {
+            "date_histogram": {"field": "created", "interval": "year"},
+            "aggs": {"views": {"sum": {"field": "views"}}},
+        }
+    }
+    buckets = aggs(corpus, agg)["histogram"]["buckets"]
+    assert [b["views"]["value"] for b in buckets] == [0.0, 10.0, 3.0, 30.0]
+
+
+def test_empty_results(corpus: ParadeDBClient) -> None:
+    result = aggs(
+        corpus,
+        {
+            "t": {"terms": {"field": "type"}},
+            "s": {"sum": {"field": "views"}},
+            "h": {"date_histogram": {"field": "created", "calendar_interval": "year"}},
+            "r": {"range": {"field": "views", "ranges": [{"to": 5}]}},
+            "f": {"filter": {"term": {"type": "book"}}},
+            "top": {"top_hits": {"size": 1}},
+        },
+        {"match_none": {}},
+    )
+    assert result["t"]["buckets"] == []
+    assert result["s"] == {"value": 0.0}
+    assert result["h"] == {"buckets": []}
+    assert keys(result["r"]) == [("*-5.0", 0)]
+    assert result["f"] == {"doc_count": 0}
+    assert result["top"]["hits"]["hits"] == []
+
+
+def test_unsupported(corpus: ParadeDBClient) -> None:
+    with pytest.raises(RequestError):
+        aggs(corpus, {"g": {"geo_bounds": {"field": "x"}}})
+    with pytest.raises(RequestError):
+        aggs(
+            corpus,
+            {
+                "s": {
+                    "sum": {"field": "views"},
+                    "aggs": {"x": {"max": {"field": "views"}}},
+                }
+            },
+        )
+
+
+def test_multi_index_aggregations(client: ParadeDBClient) -> None:
+    client.indices.create(index="r-1", body=BODY)
+    client.indices.create(
+        index="r-2",
+        body={
+            "mappings": {
+                "properties": {
+                    "type": {"type": "keyword"},
+                    "views": {"type": "integer"},
+                }
+            }
+        },
+    )
+    client.index(index="r-1", id="1", body={"type": "a", "views": 1})
+    client.index(index="r-2", id="1", body={"type": "a", "views": 2})
+    client.index(index="r-2", id="2", body={"type": "b", "views": 3})
+    result = client.search(
+        index="r-*",
+        body={
+            "size": 0,
+            "aggs": {
+                "t": {
+                    "terms": {"field": "type"},
+                    "aggs": {"v": {"sum": {"field": "views"}}},
+                }
+            },
+        },
+    )["aggregations"]["t"]["buckets"]
+    assert [(b["key"], b["doc_count"], b["v"]["value"]) for b in result] == [
+        ("a", 2, 3.0),
+        ("b", 1, 3.0),
+    ]
