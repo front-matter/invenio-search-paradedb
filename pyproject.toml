@@ -7,7 +7,7 @@ license = "MIT"
 authors = [{ name = "Front Matter", email = "info@front-matter.de" }]
 keywords = ["invenio", "inveniordm", "search", "paradedb", "postgresql", "bm25"]
 classifiers = [
-  "Development Status :: 2 - Pre-Alpha",
+  "Development Status :: 3 - Alpha",
   "Framework :: Flask",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.11",
