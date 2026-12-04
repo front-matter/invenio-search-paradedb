@@ -175,3 +175,36 @@ def test_find_field_and_paths() -> None:
         "meta.a",
         "custom_fields",
     ]
+
+
+def test_expand_dots() -> None:
+    from invenio_search_paradedb.templates import expand_dots
+
+    assert expand_dots(
+        {
+            "custom_fields.color": {"type": "keyword"},
+            "custom_fields.size.value": {"type": "long"},
+            "custom_fields": {"properties": {"old": {"type": "text"}}},
+            "plain": {"type": "keyword"},
+        }
+    ) == {
+        "custom_fields": {
+            "properties": {
+                "color": {"type": "keyword"},
+                "size": {"properties": {"value": {"type": "long"}}},
+                "old": {"type": "text"},
+            }
+        },
+        "plain": {"type": "keyword"},
+    }
+
+
+def test_merge_dotted_custom_fields() -> None:
+    """invenio-records-resources' custom-fields CLI sends dotted names."""
+    merged = merge_mappings(
+        BASE, {"properties": {"custom_fields.cf": {"type": "text"}}}
+    )
+    assert merged["properties"]["custom_fields"] == {
+        "type": "object",
+        "properties": {"cf": {"type": "text"}},
+    }

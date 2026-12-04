@@ -74,10 +74,41 @@ def merge_mappings(
     for key, value in update.items():
         if key == "properties":
             result["properties"] = _merge_properties(
-                result.get("properties", {}), value, strict, prefix=""
+                result.get("properties", {}), expand_dots(value), strict, prefix=""
             )
         else:
             result[key] = deepcopy(value)
+    return result
+
+
+def expand_dots(properties: dict[str, Any]) -> dict[str, Any]:
+    """Expand dotted field names into objects, like OpenSearch.
+
+    ``{"custom_fields.color": {...}}`` (as invenio-records-resources' custom
+    fields send it) becomes ``{"custom_fields": {"properties": {"color": ...}}}``.
+    """
+    result: dict[str, Any] = {}
+    for name, definition in properties.items():
+        if isinstance(definition, dict) and "properties" in definition:
+            definition = {
+                **definition,
+                "properties": expand_dots(definition["properties"]),
+            }
+        head, dot, rest = name.partition(".")
+        if not dot:
+            if head in result and "properties" in result[head]:
+                merged = {**result[head], **definition}
+                merged["properties"] = {
+                    **result[head]["properties"],
+                    **definition.get("properties", {}),
+                }
+                result[head] = merged
+            else:
+                result[head] = definition
+            continue
+        nested = expand_dots({rest: definition})
+        parent = result.setdefault(head, {})
+        parent.setdefault("properties", {}).update(nested)
     return result
 
 

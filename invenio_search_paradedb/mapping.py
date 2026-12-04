@@ -32,6 +32,7 @@ from typing import Any
 
 from .analysis import LITERAL, STANDARD, Analysis, Tokenizer
 from .exceptions import MapperParsingError, UnsupportedMappingError
+from .templates import expand_dots
 
 KW_COLUMN = "f_kw"
 MAX_COLUMNS = 31  # PostgreSQL INDEX_MAX_KEYS (32) minus the key field
@@ -532,7 +533,9 @@ def translate(body: dict[str, Any]) -> IndexLayout:
         numeric_detection=mappings.get("numeric_detection", False),
         dynamic_templates=mappings.get("dynamic_templates", []),
     )
-    for name, definition in (mappings.get("properties") or {}).items():
+    mappings = {**mappings, "properties": expand_dots(mappings.get("properties") or {})}
+    layout.mappings = mappings
+    for name, definition in mappings["properties"].items():
         root.children[name] = _build_child(layout, name, name, definition, root)
 
     # Dynamic templates may introduce analyzers at write time; create their
