@@ -5,15 +5,33 @@ Selected with ``SEARCH_BACKEND = "paradedb"``. The interface is
 DEVELOPMENT_PLAN.md).
 """
 
+import threading
 from collections.abc import Sequence
 
 from invenio_search.backends.base import SearchBackend
 from sqlalchemy import create_engine
+from sqlalchemy.engine import Engine
 
 from .client import DISTRIBUTION, ParadeDBClient
 from .config import SEARCH_PARADEDB_MIN_EXTENSION_VERSION, SEARCH_PARADEDB_SCHEMA
 from .exceptions import ConfigurationError
 from .extension import parse_version
+
+_engines: dict[str, Engine] = {}
+_engines_lock = threading.Lock()
+
+
+def shared_engine(uri: str) -> Engine:
+    """One engine (and connection pool) per database URI and process.
+
+    Flask apps are cheap to create (tests create one per module); their
+    clients share the pool instead of each opening new connections.
+    """
+    with _engines_lock:
+        engine = _engines.get(uri)
+        if engine is None:
+            engine = _engines[uri] = create_engine(uri, pool_pre_ping=True)
+        return engine
 
 
 class ParadeDBBackend(SearchBackend):
@@ -56,7 +74,7 @@ class ParadeDBBackend(SearchBackend):
                 "Set SEARCH_PARADEDB_DATABASE_URI or SQLALCHEMY_DATABASE_URI"
             )
         return ParadeDBClient(
-            engine=create_engine(uri, pool_pre_ping=True),
+            engine=shared_engine(uri),
             schema=config.get("SEARCH_PARADEDB_SCHEMA", SEARCH_PARADEDB_SCHEMA),
             strict=config.get("SEARCH_PARADEDB_STRICT_QUERIES", True),
         )
