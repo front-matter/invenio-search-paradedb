@@ -35,7 +35,7 @@ from sqlalchemy.engine import Connection
 
 from ._logging import get_logger
 from .catalog import IndexRecord
-from .ddl import quote_ident
+from .ddl import quote_ident, seq_name
 from .exceptions import MapperParsingError
 from .indices import validate_index_name
 from .responses import api, jsonable, search_error
@@ -459,6 +459,27 @@ class Documents:
         upserts = [i for i, s in dirty.items() if s.exists and i not in failed]
         deletes = [i for i, s in dirty.items() if not s.exists]
         table = self.catalog.table(record.table_name)
+        # every write takes the next _seq_no of the index, in request order
+        written = [i for i in dirty if i in upserts or i in deletes]
+        numbers = (
+            conn.execute(
+                text(
+                    f"SELECT nextval(CAST(:seq AS regclass)) "
+                    f"FROM generate_series(1, {len(written)})"
+                ),
+                {"seq": seq_name(self.catalog.schema, record.table_name)},
+            )
+            .scalars()
+            .all()
+            if written
+            else []
+        )
+        for doc_id, number in zip(written, numbers, strict=True):
+            dirty[doc_id].seq_no = number
+        for _, (_op, outcome) in results:
+            doc_id = outcome.body.get("_id")
+            if outcome.ok and doc_id in dirty and "_seq_no" in outcome.body:
+                outcome.body["_seq_no"] = dirty[doc_id].seq_no
         if deletes:
             conn.execute(
                 text(f"DELETE FROM {table} WHERE id = ANY(:ids)"), {"ids": deletes}

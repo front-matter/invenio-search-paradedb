@@ -307,3 +307,18 @@ def test_bodies_are_serialized_like_opensearch_py(rec: ParadeDBClient) -> None:
     assert rec.get(index="rec", id=str(doc_id))["_source"]["meta"] == {
         "d": "2020-01-02"
     }
+
+
+def test_seq_no_and_index_order(rec: ParadeDBClient) -> None:
+    """_seq_no grows per index; equal scores come back in index order."""
+    seq = [rec.index(index="rec", id=i, body={"type": "x"})["_seq_no"] for i in "cab"]
+    assert seq == sorted(seq) and len(set(seq)) == 3
+
+    def order() -> list[str]:
+        hits = rec.search(index="rec", body={"query": {"term": {"type": "x"}}})
+        return [h["_id"] for h in hits["hits"]["hits"]]
+
+    assert order() == ["c", "a", "b"]
+    assert rec.index(index="rec", id="c", body={"type": "x"})["_seq_no"] > seq[-1]
+    assert order() == ["a", "b", "c"]  # re-indexed documents move to the end
+    assert rec.get(index="rec", id="c")["_seq_no"] > seq[-1]

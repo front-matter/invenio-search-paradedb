@@ -88,11 +88,15 @@ def create_table_ddl(
     """Statements that create an index's table and its BM25 index."""
     qualified = f"{quote_ident(schema)}.{quote_ident(table)}"
     projection = ",\n".join(f"{quote_ident(c)} jsonb" for c in columns)
+    sequence = seq_name(schema, table)
     return [
+        # _seq_no increases with every write, per index (OpenSearch: per
+        # shard); equal-score hits are returned in this order
+        f"CREATE SEQUENCE {sequence}",
         f"""CREATE TABLE {qualified} (
             id text PRIMARY KEY,
             version bigint,
-            seq_no bigint NOT NULL DEFAULT 0,
+            seq_no bigint NOT NULL DEFAULT nextval('{sequence}'),
             doc jsonb NOT NULL,
             {projection}
         )""",
@@ -128,6 +132,16 @@ def add_columns_ddl(schema: str, table: str, columns: list[str]) -> str:
     return f"ALTER TABLE {quote_ident(schema)}.{quote_ident(table)} {adds}"
 
 
+def seq_name(schema: str, table: str) -> str:
+    """Quoted name of an index's ``_seq_no`` sequence."""
+    return f"{quote_ident(schema)}.{quote_ident(pg_name(table, '_seq'))}"
+
+
 def drop_table_ddl(schema: str, table: str) -> str:
     """Drop an index's table (and its BM25 index)."""
     return f"DROP TABLE IF EXISTS {quote_ident(schema)}.{quote_ident(table)}"
+
+
+def drop_seq_ddl(schema: str, table: str) -> str:
+    """Drop an index's ``_seq_no`` sequence."""
+    return f"DROP SEQUENCE IF EXISTS {seq_name(schema, table)}"

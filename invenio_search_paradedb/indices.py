@@ -22,6 +22,7 @@ from .ddl import (
     bm25_index_ddl,
     create_table_ddl,
     drop_bm25_index_ddl,
+    drop_seq_ddl,
     drop_table_ddl,
     pg_name,
     quote_ident,
@@ -199,12 +200,15 @@ class IndicesClient:
                     )
             for name in self.catalog.resolve(conn, index):
                 record = indices[name]
-                conn.execute(
-                    text(drop_table_ddl(self.catalog.schema, record.table_name))
-                )
+                self._drop(conn, record)
                 self.catalog.delete_index(conn, name)
                 log.info("index deleted", index=name)
         return ack()
+
+    def _drop(self, conn: Connection, record: IndexRecord) -> None:
+        """Drop an index's table and sequence."""
+        conn.execute(text(drop_table_ddl(self.catalog.schema, record.table_name)))
+        conn.execute(text(drop_seq_ddl(self.catalog.schema, record.table_name)))
 
     @api
     def exists(self, index: str | list[str], **kwargs: Any) -> bool:
@@ -619,9 +623,7 @@ class IndicesClient:
                     for name in names:
                         record = self.catalog.get_index(conn, name)
                         assert record is not None
-                        conn.execute(
-                            text(drop_table_ddl(self.catalog.schema, record.table_name))
-                        )
+                        self._drop(conn, record)
                         self.catalog.delete_index(conn, name)
                     continue
                 aliases = _plural(args, "alias", "aliases")
