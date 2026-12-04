@@ -46,6 +46,7 @@ class Kind(enum.StrEnum):
     DATE = "date"
     BOOLEAN = "boolean"
     RANGE = "range"
+    PERCOLATOR = "percolator"
     IGNORED = "ignored"
 
 
@@ -70,7 +71,7 @@ _RANGE_TYPES = {
     "ip_range",
 }
 _KEYWORD_TYPES = {"keyword", "constant_keyword", "wildcard", "ip", "version"}
-_UNSUPPORTED_TYPES = {"geo_point", "geo_shape", "percolator", "knn_vector", "binary"}
+_UNSUPPORTED_TYPES = {"geo_point", "geo_shape", "knn_vector", "binary"}
 
 
 @dataclass(frozen=True)
@@ -220,7 +221,10 @@ class IndexLayout:
                 elif isinstance(item, dict):
                     if child.node is not None:
                         self._project_object(item, child.node, out, new, copies, local)
-                    elif child.specs and child.specs[0].kind is Kind.RANGE:
+                    elif child.specs and child.specs[0].kind in (
+                        Kind.RANGE,
+                        Kind.PERCOLATOR,
+                    ):
                         for spec in child.specs:
                             self._emit(spec, item, out)
                     elif child.specs and child.specs[0].kind is not Kind.IGNORED:
@@ -241,6 +245,9 @@ class IndexLayout:
         if value is None or spec.kind is Kind.IGNORED:
             return
         key = path or spec.path
+        if spec.kind is Kind.PERCOLATOR:
+            out.setdefault(KW_COLUMN, {}).setdefault(key, []).append(True)
+            return
         if spec.kind is Kind.RANGE:
             if not isinstance(value, dict):
                 raise MapperParsingError(f"range field [{key}] needs an object")
@@ -625,6 +632,9 @@ def _leaf_specs(
         add(Kind.BOOLEAN)
     elif ftype in _RANGE_TYPES:
         add(Kind.RANGE, date_format=definition.get("format"))
+    elif ftype == "percolator":
+        # The stored query lives in _source; a marker makes it findable.
+        add(Kind.PERCOLATOR)
     elif ftype in _UNSUPPORTED_TYPES or ftype == "alias":
         layout.warnings.append(f"{path}: type {ftype!r} is not indexed")
         add(Kind.IGNORED)

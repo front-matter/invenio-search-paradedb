@@ -16,6 +16,7 @@ from decimal import Decimal
 from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING, Any
 
+from opensearchpy.exceptions import TransportError
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
@@ -25,6 +26,7 @@ from .catalog import IndexRecord, split_names
 from .ddl import SCROLLS_TABLE
 from .exceptions import MapperParsingError, UnsupportedQueryError
 from .mapping import IndexLayout, Kind
+from .percolate import Percolator, contains_percolate
 from .query import ALL, Node, Params, QueryCompiler, combine
 from .responses import search_error
 from .source import filter_source, source_params
@@ -143,6 +145,8 @@ class _Plan:
     agg_targets: list[tuple[int, _Target, QueryCompiler, str, bool]] = field(
         default_factory=list
     )
+    # percolate: (index, stored query id) -> matching document slots
+    slots: dict[tuple[str, str], list[int]] = field(default_factory=dict)
 
 
 class Searcher:
@@ -302,7 +306,7 @@ class Searcher:
                 f"operations are disabled by default. Please use a keyword field "
                 f"instead. Alternatively, set fielddata=true on [{key.field}]",
             )
-        if spec.kind is Kind.RANGE:
+        if spec.kind in (Kind.RANGE, Kind.PERCOLATOR):
             return "NULL", None
         sql_type = _SORT_SQL_TYPES[spec.kind]
         cast = {
@@ -479,6 +483,9 @@ class Searcher:
         source = filter_source(row.doc, includes, excludes)
         if source is not None:
             hit["_source"] = source
+        slots = plan.slots.get((row._index, row.id))
+        if slots is not None:
+            hit["fields"] = {"_percolator_document_slot": slots}
         if plan.sort:
             values = []
             for i, key in enumerate(plan.sort):
@@ -572,6 +579,21 @@ class Searcher:
         with self.catalog.begin() as conn:
             conn.execute(text("SET LOCAL paradedb.planner_warnings = off"))
             targets = self.targets(conn, index)
+            slots: dict[tuple[str, str], list[int]] = {}
+            if contains_percolate(body.get("query")):
+                percolator = Percolator(
+                    conn,
+                    targets,
+                    lambda t: self.catalog.table(t.record.table_name),
+                    now,
+                    strict,
+                    self._fetch_source,
+                )
+                try:
+                    body["query"] = percolator.rewrite(body["query"])
+                except UnsupportedQueryError as exc:
+                    raise search_error(400, "query_shard_exception", str(exc)) from exc
+                slots = percolator.slots
             rows, total, plan = self.run(
                 conn,
                 targets,
@@ -584,6 +606,7 @@ class Searcher:
                 body.get("min_score"),
                 now,
             )
+            plan.slots = slots
             response = self._response(
                 rows,
                 total,
@@ -616,6 +639,15 @@ class Searcher:
                     now,
                 )
         return response
+
+    def _fetch_source(self, index: str, doc_id: str) -> dict[str, Any] | None:
+        """``_source`` of a document (for percolating by index and id)."""
+        try:
+            return self.client.get(index=index, id=doc_id).get("_source")
+        except TransportError as exc:
+            if exc.status_code == 404:
+                return None
+            raise
 
     def _aggregate(
         self, conn: Connection, plan: _Plan, aggs: list[Agg], now: datetime
@@ -738,6 +770,7 @@ class Searcher:
             ),
             "total": total,
             "now": now.isoformat(),
+            "slots": [[i, d, s] for (i, d), s in plan.slots.items()],
         }
         conn.execute(
             text(
@@ -794,6 +827,7 @@ class Searcher:
                 body.get("min_score"),
                 datetime.fromisoformat(state["now"]),
             )
+            plan.slots = {(i, d): s for i, d, s in state.get("slots", [])}
             includes, excludes = source_params(body)
             response = self._response(
                 rows,
