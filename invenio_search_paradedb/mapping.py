@@ -119,7 +119,7 @@ class _Node:
     path: str
     dynamic: str
     nested_path: str | None
-    children: dict[str, _Child] = field(default_factory=dict)
+    children: dict[str, "_Child"] = field(default_factory=dict)
 
 
 @dataclass

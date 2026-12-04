@@ -31,7 +31,7 @@ DISTRIBUTION = "paradedb"
 class ClusterClient:
     """The ``client.cluster`` namespace."""
 
-    def __init__(self, client: ParadeDBClient) -> None:
+    def __init__(self, client: "ParadeDBClient") -> None:
         """Bind to the parent client."""
         self._indices = client.indices
 

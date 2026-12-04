@@ -148,7 +148,7 @@ class _Plan:
 class Searcher:
     """Run searches against ParadeDB-backed indices."""
 
-    def __init__(self, client: ParadeDBClient) -> None:
+    def __init__(self, client: "ParadeDBClient") -> None:
         """Bind to the parent client."""
         self.client = client
         self.catalog = client.catalog

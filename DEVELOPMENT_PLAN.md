@@ -6,7 +6,8 @@ unchanged.
 
 ## 1. Context and constraints
 
-- **InvenioRDM v14** (released 2026-08-07): Python 3.14, PostgreSQL 15+,
+- **InvenioRDM v14** (released 2026-08-07): Python >= 3.9 according to its
+  package metadata (this package needs >= 3.11), PostgreSQL 15+,
   OpenSearch 2.12+. It depends on `invenio-search>=3.0,<4`.
 - **invenio-search 3.1.3** (upstream `master`) is a thin layer:
   - `engine.py` picks `opensearchpy`/`elasticsearch` at import time and exports
@@ -108,7 +109,8 @@ The design that follows from this:
 ## 3. Phases
 
 ### Phase 0: repository and dependencies (this commit)
-- [x] `invenio-search-paradedb` skeleton: hatchling, uv, Python 3.14, ruff,
+- [x] `invenio-search-paradedb` skeleton: hatchling, uv, Python >= 3.11 (CI on
+      3.11 and 3.14), ruff,
       black, pytest.
 - [x] Dependencies: `invenio-base`, `invenio-db[postgresql]`,
       `invenio-search[opensearch2]` (DSL builder only). `structlog` is an

@@ -2,13 +2,17 @@
 name = "invenio-search-paradedb"
 description = "ParadeDB (PostgreSQL pg_search) search backend for Invenio/InvenioRDM."
 readme = "README.md"
-requires-python = ">=3.14"
+requires-python = ">=3.11"
 license = "MIT"
 authors = [{ name = "Front Matter", email = "info@front-matter.de" }]
 keywords = ["invenio", "inveniordm", "search", "paradedb", "postgresql", "bm25"]
 classifiers = [
   "Development Status :: 2 - Pre-Alpha",
   "Framework :: Flask",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
   "Topic :: Database",
 ]
@@ -70,10 +74,11 @@ include = ["/invenio_search_paradedb", "/tests"]
 
 [tool.black]
 line-length = 88
+target-version = ["py311"]
 
 [tool.ruff]
 line-length = 88
-target-version = "py314"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "D"]

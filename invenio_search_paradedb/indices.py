@@ -107,7 +107,7 @@ def _copy_targets(mappings: dict[str, Any]) -> set[str]:
 class IndicesClient:
     """OpenSearch ``indices`` API on top of the ParadeDB catalog."""
 
-    def __init__(self, client: ParadeDBClient) -> None:
+    def __init__(self, client: "ParadeDBClient") -> None:
         """Bind to the parent client."""
         self.client = client
         self.catalog = client.catalog

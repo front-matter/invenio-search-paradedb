@@ -23,7 +23,7 @@ class StdlibLogger:
         self._logger = logger
         self._context = context or {}
 
-    def bind(self, **context: Any) -> StdlibLogger:
+    def bind(self, **context: Any) -> "StdlibLogger":
         """Return a logger with additional context."""
         return StdlibLogger(self._logger, {**self._context, **context})
 

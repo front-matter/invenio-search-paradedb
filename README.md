@@ -6,6 +6,12 @@ instead of OpenSearch.
 
 **Status:** pre-alpha. See [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md).
 
+## Requirements
+
+- Python 3.11 or later
+- PostgreSQL with the ParadeDB `pg_search` extension (0.25 or later; CI uses
+  `paradedb/paradedb:0.27.1-pg18`)
+
 ## Development
 
 ```bash

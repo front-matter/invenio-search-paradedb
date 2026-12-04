@@ -112,7 +112,7 @@ class Agg:
     name: str
     type: str
     params: dict[str, Any]
-    children: list[Agg] = field(default_factory=list)
+    children: list["Agg"] = field(default_factory=list)
     meta: dict[str, Any] | None = None
 
     @property
@@ -1375,7 +1375,7 @@ class _Reverse:
     def __init__(self, value: Any) -> None:
         self.value = value
 
-    def __lt__(self, other: _Reverse) -> bool:
+    def __lt__(self, other: "_Reverse") -> bool:
         return self.value > other.value
 
 

@@ -61,7 +61,7 @@ class Tokenizer:
                 raise ValueError(f"invalid tokenizer option {key}={value}")
 
     @classmethod
-    def build(cls, kind: str, *args: int, **options: str | bool) -> Tokenizer:
+    def build(cls, kind: str, *args: int, **options: str | bool) -> "Tokenizer":
         """Create a tokenizer, normalising option values to strings."""
         opts = tuple(
             sorted(
