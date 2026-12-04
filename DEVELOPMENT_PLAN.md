@@ -87,7 +87,7 @@ invenio-search  ── backend registry (SEARCH_BACKEND, entry point
 - [x] Entry points: Flask extension and the `invenio_search.backends` group.
 - [x] `pg_search` presence and version check (`extension.py`).
 - [x] ParadeDB image pinned to `paradedb/paradedb:0.27.1-pg18` (PostgreSQL 18.7). The live tests pass against it.
-- [ ] Create the GitHub repo `front-matter/invenio-search-paradedb` and push.
+- [x] Create the GitHub repo `front-matter/invenio-search-paradedb` and push. CI passes.
 
 ### Phase 1: backend abstraction in invenio-search (fork `front-matter/invenio-search`, branch `feat/search-backends`)
 Target: the change is fully backward compatible and can be proposed upstream.
