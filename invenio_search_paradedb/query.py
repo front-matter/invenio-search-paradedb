@@ -27,14 +27,13 @@ from datetime import datetime
 from itertools import combinations
 from typing import Any
 
-import structlog
-
+from ._logging import get_logger
 from .analysis import Tokenizer
 from .datemath import resolve, to_rfc3339
 from .exceptions import MapperParsingError, UnsupportedQueryError
 from .mapping import FieldSpec, IndexLayout, Kind, normalize_boolean, normalize_number
 
-log = structlog.get_logger().bind(service="invenio-search-paradedb")
+log = get_logger()
 
 _INT_TYPES = {"long", "integer", "short", "byte", "unsigned_long"}
 _FIELD_ESCAPE = re.compile(r'([\s:\\()\[\]{}^"~*?+!/-])')

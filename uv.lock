@@ -381,10 +381,12 @@ dependencies = [
     { name = "invenio-db", extra = ["postgresql"] },
     { name = "invenio-search", extra = ["opensearch2"] },
     { name = "luqum" },
-    { name = "structlog" },
 ]
 
 [package.optional-dependencies]
+structlog = [
+    { name = "structlog" },
+]
 tests = [
     { name = "pytest" },
 ]
@@ -403,9 +405,9 @@ requires-dist = [
     { name = "invenio-search", extras = ["opensearch2"], git = "https://github.com/front-matter/invenio-search?branch=feat%2Fsearch-backends" },
     { name = "luqum", specifier = ">=1.0.0" },
     { name = "pytest", marker = "extra == 'tests'", specifier = ">=9.0.3" },
-    { name = "structlog", specifier = ">=25.1.0" },
+    { name = "structlog", marker = "extra == 'structlog'", specifier = ">=25.1.0" },
 ]
-provides-extras = ["tests"]
+provides-extras = ["structlog", "tests"]
 
 [package.metadata.requires-dev]
 dev = [

@@ -22,10 +22,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-import structlog
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
 
+from ._logging import get_logger
 from .ddl import (
     ALIASES_TABLE,
     CATALOG_LOCK_KEY,
@@ -39,7 +39,7 @@ from .extension import installed_version
 from .mapping import IndexLayout, translate
 from .responses import index_not_found
 
-log = structlog.get_logger().bind(service="invenio-search-paradedb")
+log = get_logger()
 
 
 @dataclass(frozen=True)

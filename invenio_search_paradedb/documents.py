@@ -29,11 +29,11 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-import structlog
 from opensearchpy.exceptions import NotFoundError, TransportError
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from ._logging import get_logger
 from .catalog import IndexRecord
 from .ddl import quote_ident
 from .exceptions import MapperParsingError
@@ -45,7 +45,7 @@ from .templates import merge_mappings
 if TYPE_CHECKING:
     from .client import ParadeDBClient
 
-log = structlog.get_logger().bind(service="invenio-search-paradedb")
+log = get_logger()
 
 PRIMARY_TERM = 1
 _EXTERNAL = {"external", "external_gt", "external_gte"}

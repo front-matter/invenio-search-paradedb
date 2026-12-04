@@ -10,12 +10,12 @@ from copy import deepcopy
 from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING, Any
 
-import structlog
 from opensearchpy.exceptions import NotFoundError, TransportError
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 
+from ._logging import get_logger
 from .catalog import IndexRecord, split_names
 from .ddl import (
     add_columns_ddl,
@@ -45,7 +45,7 @@ from .templates import (
 if TYPE_CHECKING:
     from .client import ParadeDBClient
 
-log = structlog.get_logger().bind(service="invenio-search-paradedb")
+log = get_logger()
 
 _INVALID_NAME_CHARS = set('\\/*?"<>| ,#:')
 REPROJECT_BATCH_SIZE = 500

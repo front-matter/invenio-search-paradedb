@@ -26,18 +26,18 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-import structlog
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError
 
+from ._logging import get_logger
 from .datemath import _apply, _round_down, parse_time_zone, resolve
 from .exceptions import UnsupportedQueryError
 from .mapping import FieldSpec, Kind
 from .query import Params, normalize_keyword
 from .source import filter_source, source_params
 
-log = structlog.get_logger().bind(service="invenio-search-paradedb")
+log = get_logger()
 
 BUCKET_TYPES = {
     "terms",

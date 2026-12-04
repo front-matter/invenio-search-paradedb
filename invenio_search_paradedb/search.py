@@ -16,10 +16,10 @@ from decimal import Decimal
 from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING, Any
 
-import structlog
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from ._logging import get_logger
 from .aggs import Agg, Aggregator, AggTarget, parse_aggs
 from .catalog import IndexRecord, split_names
 from .ddl import SCROLLS_TABLE
@@ -32,7 +32,7 @@ from .source import filter_source, source_params
 if TYPE_CHECKING:
     from .client import ParadeDBClient
 
-log = structlog.get_logger().bind(service="invenio-search-paradedb")
+log = get_logger()
 
 MAX_RESULT_WINDOW = 10000
 DEFAULT_TRACK_TOTAL_HITS = 10000

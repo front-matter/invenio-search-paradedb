@@ -10,11 +10,11 @@ DEVELOPMENT_PLAN.md.
 
 from typing import Any
 
-import structlog
 from opensearchpy.serializer import JSONSerializer
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
+from ._logging import get_logger
 from .catalog import Catalog
 from .documents import Documents
 from .exceptions import ExtensionNotInstalledError
@@ -23,7 +23,7 @@ from .indices import IndicesClient
 from .responses import api
 from .search import Searcher
 
-log = structlog.get_logger().bind(service="invenio-search-paradedb")
+log = get_logger()
 
 DISTRIBUTION = "paradedb"
 

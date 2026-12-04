@@ -111,7 +111,9 @@ The design that follows from this:
 - [x] `invenio-search-paradedb` skeleton: hatchling, uv, Python 3.14, ruff,
       black, pytest.
 - [x] Dependencies: `invenio-base`, `invenio-db[postgresql]`,
-      `invenio-search[opensearch2]` (DSL builder only), `structlog`.
+      `invenio-search[opensearch2]` (DSL builder only). `structlog` is an
+      optional extra, because InvenioRDM v14 doesn't ship it; without it,
+      logs go to the standard-library logger `invenio_search_paradedb`.
 - [x] `compose.yml` with ParadeDB and a GitHub Actions workflow with a ParadeDB
       service container.
 - [x] Entry points: Flask extension and the `invenio_search.backends` group.
@@ -370,5 +372,6 @@ Done:
 | invenio-base | >=2.3,<3 | Flask app factory, entry points |
 | invenio-db[postgresql] | >=2.2,<3 | SQLAlchemy session/engine, psycopg driver |
 | invenio-search[opensearch2] | >=3.1.3,<4 (later: fork with backends) | Extension, CLI, `dsl` query builder |
-| structlog | >=25.1 | Structured logging |
+| luqum | >=1.0 | Lucene query parser for `query_string`; invenio-records-resources depends on it too |
+| structlog (optional extra `structlog`) | >=25.1 | Structured logging. InvenioRDM v14 doesn't ship it, so it's optional; the default is the standard-library logger `invenio_search_paradedb` |
 | ParadeDB (server) | pg_search >=0.25, PostgreSQL 17/18 | BM25 search in Postgres |

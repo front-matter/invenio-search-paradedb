@@ -2,13 +2,13 @@
 
 import re
 
-import structlog
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from ._logging import get_logger
 from .exceptions import ExtensionNotInstalledError
 
-log = structlog.get_logger().bind(service="invenio-search-paradedb")
+log = get_logger()
 
 
 def parse_version(version: str) -> tuple[int, ...]:

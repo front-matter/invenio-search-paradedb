@@ -16,6 +16,13 @@ uv run pytest
 uv run ruff check --fix . && uv run black .
 ```
 
+## Logging
+
+Logs go to the standard-library logger `invenio_search_paradedb`, so
+InvenioRDM's logging configuration applies. With the optional `structlog`
+extra (`pip install invenio-search-paradedb[structlog]`), structlog is used
+instead.
+
 ## Configuration
 
 | Variable | Default | Description |
