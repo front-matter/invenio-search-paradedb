@@ -1,4 +1,5 @@
 import os
+import warnings
 from collections.abc import Iterator
 
 import pytest
@@ -109,3 +110,23 @@ def test_live_index_check(live_app: Flask, min_version: str, exit_ok: bool) -> N
         index_cmd, ["check"], obj=ScriptInfo(create_app=lambda: live_app)
     )
     assert (result.exit_code == 0) is exit_ok, result.output
+
+
+@pytest.mark.parametrize(
+    ("folders", "expected"),
+    [(["os-v2", "v7"], "os-v2"), (["v6", "v7"], "v7"), (["os-v1"], "os-v1")],
+)
+def test_mappings_subfolder_fallback(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, folders: list[str], expected: str
+) -> None:
+    """Modules without os-v2 mappings fall back like the OpenSearch backend."""
+    package = tmp_path / f"pkg_{expected.replace('-', '_')}_{len(folders)}"
+    for folder in folders:
+        (package / folder).mkdir(parents=True)
+    (package / "__init__.py").touch()
+    monkeypatch.syspath_prepend(str(tmp_path))
+    backend = ParadeDBBackend(_search_app())
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert backend.mappings_subfolder(package.name) == expected
+    assert bool(caught) == (expected != "os-v2")

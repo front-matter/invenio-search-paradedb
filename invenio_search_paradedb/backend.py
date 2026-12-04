@@ -6,7 +6,9 @@ DEVELOPMENT_PLAN.md).
 """
 
 import threading
+import warnings
 from collections.abc import Sequence
+from importlib.resources import files
 
 from invenio_search.backends.base import SearchBackend
 from sqlalchemy import create_engine
@@ -16,6 +18,8 @@ from .client import DISTRIBUTION, ParadeDBClient
 from .config import SEARCH_PARADEDB_MIN_EXTENSION_VERSION, SEARCH_PARADEDB_SCHEMA
 from .exceptions import ConfigurationError
 from .extension import parse_version
+
+MAPPING_FOLDERS = ("os-v2", "os-v1", "v7")
 
 _engines: dict[str, Engine] = {}
 _engines_lock = threading.Lock()
@@ -82,10 +86,25 @@ class ParadeDBBackend(SearchBackend):
     def mappings_subfolder(self, module: str) -> str:
         """Folder from which modules' search mappings are loaded.
 
-        ParadeDB reuses the OpenSearch 2 mappings shipped by InvenioRDM modules
-        and translates them to BM25 index definitions (phase 2).
+        ParadeDB translates the OpenSearch 2 mappings shipped by InvenioRDM
+        modules. Like invenio-search's OpenSearch backend, it falls back to
+        older folders (``os-v1``, Elasticsearch ``v7``) for modules without
+        ``os-v2`` mappings.
         """
-        return "os-v2"
+        try:
+            package = files(module)
+        except ModuleNotFoundError:
+            return MAPPING_FOLDERS[0]
+        for subfolder in MAPPING_FOLDERS:
+            if (package / subfolder).is_dir():
+                if subfolder != MAPPING_FOLDERS[0]:
+                    warnings.warn(
+                        f"OpenSearch v2 mappings not found in {module}, using "
+                        f"{subfolder} mappings. Please add os-v2 mappings.",
+                        stacklevel=2,
+                    )
+                return subfolder
+        return MAPPING_FOLDERS[0]
 
     def cluster_info(self, client: ParadeDBClient) -> tuple[str, list[int]]:
         """Return ``("paradedb", <pg_search version>)``."""
