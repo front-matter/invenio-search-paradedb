@@ -1,0 +1,20 @@
+{
+  "columns": {
+    "f_kw": "pdb.literal",
+    "f_unicode_words_4796de71": "pdb.unicode_words"
+  },
+  "fields": {
+    "$schema": "keyword f_kw",
+    "created": "date f_kw",
+    "description": "text f_unicode_words_4796de71",
+    "id": "keyword f_kw",
+    "is_managed": "boolean f_kw",
+    "name": "text f_unicode_words_4796de71",
+    "name.keyword": "keyword f_kw",
+    "provider": "text f_unicode_words_4796de71",
+    "updated": "date f_kw",
+    "uuid": "keyword f_kw",
+    "version_id": "keyword f_kw"
+  },
+  "warnings": []
+}

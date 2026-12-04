@@ -1,0 +1,20 @@
+{
+  "columns": {
+    "f_kw": "pdb.literal",
+    "f_unicode_words_4796de71": "pdb.unicode_words"
+  },
+  "fields": {
+    "country": "keyword f_kw",
+    "is_robot": "boolean f_kw",
+    "labels": "keyword f_kw",
+    "pid_type": "keyword f_kw",
+    "pid_value": "keyword f_kw",
+    "record_id": "keyword f_kw",
+    "timestamp": "date f_kw",
+    "unique_id": "keyword f_kw",
+    "unique_session_id": "keyword f_kw",
+    "updated_timestamp": "date f_kw",
+    "visitor_id": "keyword f_kw"
+  },
+  "warnings": []
+}

@@ -1,0 +1,19 @@
+{
+  "columns": {
+    "f_kw": "pdb.literal",
+    "f_unicode_words_4796de71": "pdb.unicode_words"
+  },
+  "fields": {
+    "bucket_id": "keyword f_kw",
+    "collection": "keyword f_kw",
+    "count": "number f_kw",
+    "file_id": "keyword f_kw",
+    "file_key": "keyword f_kw",
+    "timestamp": "date f_kw",
+    "unique_count": "number f_kw",
+    "unique_id": "keyword f_kw",
+    "updated_timestamp": "date f_kw",
+    "volume": "number f_kw"
+  },
+  "warnings": []
+}

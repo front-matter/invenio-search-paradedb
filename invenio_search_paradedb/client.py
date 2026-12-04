@@ -1,9 +1,9 @@
 """OpenSearch-compatible client facade backed by ParadeDB.
 
 Implements the subset of the ``opensearchpy.OpenSearch`` API that
-invenio-search and InvenioRDM use. So far that is only ``info``, ``ping`` and
-``cluster.health``. Index management (phase 2) and documents and search
-(phase 3) come next; see DEVELOPMENT_PLAN.md.
+invenio-search and InvenioRDM use: ``info``, ``ping``, ``cluster.*`` and
+``indices.*`` so far. Documents and search follow in phase 3; see
+DEVELOPMENT_PLAN.md.
 """
 
 from typing import Any
@@ -12,8 +12,11 @@ import structlog
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
+from .catalog import Catalog
 from .exceptions import ExtensionNotInstalledError
 from .extension import installed_version
+from .indices import IndicesClient
+from .responses import api
 
 log = structlog.get_logger().bind(service="invenio-search-paradedb")
 
@@ -25,15 +28,44 @@ class ClusterClient:
 
     def __init__(self, client: ParadeDBClient) -> None:
         """Bind to the parent client."""
-        self._client = client
+        self._indices = client.indices
 
+    @api
     def health(self, **kwargs: Any) -> dict[str, Any]:
         """Report ``green``; PostgreSQL has no shard allocation to wait for.
 
-        Accepts and ignores OpenSearch parameters such as ``wait_for_status``
-        and ``request_timeout``.
+        Accepts and ignores OpenSearch parameters such as ``wait_for_status``.
         """
         return {"cluster_name": DISTRIBUTION, "status": "green", "timed_out": False}
+
+    @api
+    def put_component_template(
+        self, name: str, body: dict[str, Any], **kwargs: Any
+    ) -> dict[str, Any]:
+        """Create or replace a component template."""
+        return self._indices._put("component", name, body)
+
+    @api
+    def get_component_template(
+        self, name: str | None = None, **kwargs: Any
+    ) -> dict[str, Any]:
+        """Component templates."""
+        return {
+            "component_templates": [
+                {"name": n, "component_template": t}
+                for n, t in self._indices._get("component", name).items()
+            ]
+        }
+
+    @api
+    def exists_component_template(self, name: str, **kwargs: Any) -> bool:
+        """Whether a component template exists."""
+        return self._indices._exists("component", name)
+
+    @api
+    def delete_component_template(self, name: str, **kwargs: Any) -> dict[str, Any]:
+        """Delete a component template."""
+        return self._indices._delete("component", name)
 
 
 class ParadeDBClient:
@@ -43,12 +75,15 @@ class ParadeDBClient:
         """Create the facade.
 
         :param engine: SQLAlchemy engine for the ParadeDB database.
-        :param schema: Schema holding the document tables.
+        :param schema: Schema holding the catalog and the document tables.
         """
         self.engine = engine
         self.schema = schema
+        self.catalog = Catalog(engine, schema)
+        self.indices = IndicesClient(self)
         self.cluster = ClusterClient(self)
 
+    @api
     def info(self, **kwargs: Any) -> dict[str, Any]:
         """Return server information shaped like OpenSearch's ``GET /``.
 

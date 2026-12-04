@@ -1,0 +1,38 @@
+{
+  "columns": {
+    "f_edge_ngram_0e728cf5": "pdb.edge_ngram(2,20,'ascii_folding=true','lowercase=true')",
+    "f_kw": "pdb.literal",
+    "f_literal_normalized_0f9fa5c0": "pdb.literal_normalized('ascii_folding=true','lowercase=true')",
+    "f_unicode_words_4796de71": "pdb.unicode_words"
+  },
+  "fields": {
+    "$schema": "keyword f_kw",
+    "affiliations.@v": "keyword f_kw",
+    "affiliations.acronym": "text f_edge_ngram_0e728cf5 search=pdb.unicode_words('ascii_folding=true','lowercase=true')",
+    "affiliations.acronym.keyword": "keyword f_literal_normalized_0f9fa5c0",
+    "affiliations.id": "keyword f_kw",
+    "affiliations.name": "text f_edge_ngram_0e728cf5 search=pdb.unicode_words('ascii_folding=true','lowercase=true')",
+    "created": "date f_kw",
+    "family_name": "text f_unicode_words_4796de71",
+    "given_name": "text f_edge_ngram_0e728cf5 search=pdb.unicode_words('ascii_folding=true','lowercase=true')",
+    "id": "keyword f_kw",
+    "identifiers.identifier": "keyword f_literal_normalized_0f9fa5c0",
+    "identifiers.scheme": "keyword f_kw",
+    "indexed_at": "date f_kw",
+    "name": "text f_edge_ngram_0e728cf5 search=pdb.unicode_words('ascii_folding=true','lowercase=true')",
+    "name_sort": "keyword f_kw",
+    "pid.obj_type": "keyword f_kw",
+    "pid.pid_type": "keyword f_kw",
+    "pid.pk": "number f_kw",
+    "pid.status": "keyword f_kw",
+    "tags": "keyword f_kw",
+    "updated": "date f_kw",
+    "uuid": "keyword f_kw",
+    "version_id": "number f_kw"
+  },
+  "warnings": [
+    "accent_analyzer: char_filter ['strip_special_chars'] is ignored",
+    "accent_edge_analyzer: char_filter ['strip_special_chars'] is ignored",
+    "accent_normalizer: char_filter ['strip_special_chars'] is ignored"
+  ]
+}

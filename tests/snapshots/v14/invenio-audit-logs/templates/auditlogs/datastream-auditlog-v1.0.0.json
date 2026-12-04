@@ -1,0 +1,22 @@
+{
+  "columns": {
+    "f_edge_ngram_71ba8b76": "pdb.edge_ngram(2,20,'lowercase=true')",
+    "f_kw": "pdb.literal",
+    "f_unicode_words_4796de71": "pdb.unicode_words"
+  },
+  "fields": {
+    "action": "keyword f_kw",
+    "id": "keyword f_kw",
+    "message": "text f_unicode_words_4796de71",
+    "resource.id": "keyword f_kw",
+    "resource.type": "keyword f_kw",
+    "updated": "date f_kw",
+    "user.email": "text f_edge_ngram_71ba8b76 search=pdb.unicode_words",
+    "user.email.keyword": "keyword f_kw",
+    "user.id": "keyword f_kw",
+    "user.username": "keyword f_kw",
+    "uuid": "keyword f_kw",
+    "version_id": "number f_kw"
+  },
+  "warnings": []
+}

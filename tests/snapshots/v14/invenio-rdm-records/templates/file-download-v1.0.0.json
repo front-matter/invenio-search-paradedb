@@ -1,0 +1,31 @@
+{
+  "columns": {
+    "f_kw": "pdb.literal",
+    "f_unicode_words_4796de71": "pdb.unicode_words"
+  },
+  "fields": {
+    "bucket_id": "keyword f_kw",
+    "country": "keyword f_kw",
+    "file_id": "keyword f_kw",
+    "file_key": "keyword f_kw",
+    "ip_address": "keyword f_kw",
+    "is_machine": "boolean f_kw",
+    "is_robot": "boolean f_kw",
+    "parent_id": "keyword f_kw",
+    "parent_recid": "keyword f_kw",
+    "recid": "keyword f_kw",
+    "record_id": "keyword f_kw",
+    "referrer": "keyword f_kw",
+    "session_id": "keyword f_kw",
+    "size": "number f_kw",
+    "timestamp": "date f_kw",
+    "unique_id": "keyword f_kw",
+    "unique_session_id": "keyword f_kw",
+    "updated_timestamp": "date f_kw",
+    "user_agent": "keyword f_kw",
+    "user_id": "keyword f_kw",
+    "via_api": "boolean f_kw",
+    "visitor_id": "keyword f_kw"
+  },
+  "warnings": []
+}

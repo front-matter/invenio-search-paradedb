@@ -1,0 +1,165 @@
+{
+  "mappings": {
+    "dynamic": "strict",
+    "dynamic_templates": [
+      {
+        "creators": {
+          "path_match": "*created_by.*",
+          "mapping": {
+            "type": "keyword"
+          }
+        }
+      },
+      {
+        "topics": {
+          "path_match": "topic.*",
+          "mapping": {
+            "type": "keyword"
+          }
+        }
+      },
+      {
+        "receivers": {
+          "path_match": "receiver.*",
+          "mapping": {
+            "type": "keyword"
+          }
+        }
+      },
+      {
+        "reviewer_nested_fields": {
+          "path_match": "reviewers.*",
+          "mapping": {
+            "type": "keyword"
+          }
+        }
+      }
+    ],
+    "properties": {
+      "$schema": {
+        "type": "keyword",
+        "index": "false"
+      },
+      "version_id": {
+        "type": "integer",
+        "index": "false"
+      },
+      "id": {
+        "type": "keyword"
+      },
+      "uuid": {
+        "type": "keyword"
+      },
+      "number": {
+        "type": "keyword"
+      },
+      "created": {
+        "type": "date"
+      },
+      "updated": {
+        "type": "date"
+      },
+      "closed": {
+        "type": "date"
+      },
+      "expires_at": {
+        "type": "date"
+      },
+      "type": {
+        "type": "keyword"
+      },
+      "title": {
+        "type": "text"
+      },
+      "description": {
+        "type": "text"
+      },
+      "status": {
+        "type": "keyword"
+      },
+      "is_closed": {
+        "type": "boolean"
+      },
+      "is_open": {
+        "type": "boolean"
+      },
+      "payload": {
+        "type": "object",
+        "enabled": false
+      },
+      "created_by": {
+        "type": "object",
+        "dynamic": "true"
+      },
+      "topic": {
+        "type": "object",
+        "dynamic": "true"
+      },
+      "receiver": {
+        "type": "object",
+        "dynamic": "true"
+      },
+      "grants": {
+        "type": "keyword"
+      },
+      "reviewers": {
+        "type": "object",
+        "dynamic": "true"
+      },
+      "last_reply": {
+        "type": "object",
+        "properties": {
+          "$schema": {
+            "type": "keyword"
+          },
+          "created": {
+            "type": "date"
+          },
+          "updated": {
+            "type": "date"
+          },
+          "uuid": {
+            "type": "keyword"
+          },
+          "version_id": {
+            "type": "keyword"
+          },
+          "created_by": {
+            "type": "object",
+            "dynamic": "true"
+          },
+          "id": {
+            "type": "keyword"
+          },
+          "type": {
+            "type": "keyword"
+          },
+          "request_id": {
+            "type": "keyword"
+          },
+          "payload": {
+            "type": "object",
+            "enabled": false
+          },
+          "parent_id": {
+            "type": "keyword"
+          }
+        }
+      },
+      "last_activity_at": {
+        "type": "date"
+      },
+      "is_locked": {
+        "type": "boolean"
+      },
+      "files": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  }
+}

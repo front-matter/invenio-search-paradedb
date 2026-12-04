@@ -1,0 +1,23 @@
+{
+  "columns": {
+    "f_kw": "pdb.literal",
+    "f_unicode_words_4796de71": "pdb.unicode_words"
+  },
+  "fields": {
+    "bucket_id": "keyword f_kw",
+    "count": "number f_kw",
+    "file_id": "keyword f_kw",
+    "file_key": "keyword f_kw",
+    "parent_id": "keyword f_kw",
+    "parent_recid": "keyword f_kw",
+    "recid": "keyword f_kw",
+    "record_id": "keyword f_kw",
+    "timestamp": "date f_kw",
+    "unique_count": "number f_kw",
+    "unique_id": "keyword f_kw",
+    "updated_timestamp": "date f_kw",
+    "via_api": "boolean f_kw",
+    "volume": "number f_kw"
+  },
+  "warnings": []
+}

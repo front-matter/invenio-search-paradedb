@@ -1,0 +1,36 @@
+{
+  "columns": {
+    "f_kw": "pdb.literal",
+    "f_unicode_words_4796de71": "pdb.unicode_words",
+    "f_unicode_words_69e3bae1": "pdb.unicode_words('lowercase=false')",
+    "f_unicode_words_f2366c6f": "pdb.unicode_words('ascii_folding=true','lowercase=true')"
+  },
+  "fields": {
+    "$schema": "keyword f_kw",
+    "active": "boolean f_kw",
+    "blocked_at": "date f_kw",
+    "confirmed": "boolean f_kw",
+    "created": "date f_kw",
+    "email": "text f_unicode_words_69e3bae1",
+    "email.domain": "text f_unicode_words_f2366c6f",
+    "email_hidden": "keyword f_kw",
+    "id": "keyword f_kw",
+    "preferences.email_visibility": "keyword f_kw",
+    "preferences.locale": "keyword f_kw",
+    "preferences.notifications.enabled": "boolean f_kw",
+    "preferences.timezone": "keyword f_kw",
+    "preferences.visibility": "keyword f_kw",
+    "profile.affiliations": "text f_unicode_words_4796de71",
+    "profile.affiliations.keyword": "keyword f_kw",
+    "profile.full_name": "text f_unicode_words_4796de71",
+    "roles": "keyword f_kw",
+    "updated": "date f_kw",
+    "username": "keyword f_kw",
+    "uuid": "keyword f_kw",
+    "verified_at": "date f_kw",
+    "version_id": "number f_kw"
+  },
+  "warnings": [
+    "email_domains: char_filter ['email_domains'] is ignored"
+  ]
+}

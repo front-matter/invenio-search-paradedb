@@ -1,0 +1,35 @@
+{
+  "columns": {
+    "f_kw": "pdb.literal",
+    "f_unicode_words_4796de71": "pdb.unicode_words"
+  },
+  "fields": {
+    "category": "number f_kw",
+    "category_name": "keyword f_kw",
+    "created": "date f_kw",
+    "domain": "keyword f_kw",
+    "flagged": "boolean f_kw",
+    "flagged_source": "keyword f_kw",
+    "id": "number f_kw",
+    "indexed_at": "date f_kw",
+    "num_active": "number f_kw",
+    "num_blocked": "number f_kw",
+    "num_confirmed": "number f_kw",
+    "num_inactive": "number f_kw",
+    "num_users": "number f_kw",
+    "num_verified": "number f_kw",
+    "org.id": "number f_kw nested=org",
+    "org.is_parent": "boolean f_kw nested=org",
+    "org.name": "text f_unicode_words_4796de71 nested=org",
+    "org.pid": "keyword f_kw nested=org",
+    "org_id": "keyword f_kw",
+    "org_names": "keyword f_kw",
+    "status": "number f_kw",
+    "status_name": "keyword f_kw",
+    "tld": "keyword f_kw",
+    "updated": "date f_kw",
+    "uuid": "number f_kw",
+    "version_id": "number f_kw"
+  },
+  "warnings": []
+}

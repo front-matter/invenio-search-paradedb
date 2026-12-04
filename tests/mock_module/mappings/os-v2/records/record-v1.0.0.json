@@ -1,0 +1,11 @@
+{
+  "mappings": {
+    "dynamic": "strict",
+    "properties": {
+      "id": {"type": "keyword"},
+      "title": {"type": "text", "fields": {"keyword": {"type": "keyword"}}},
+      "created": {"type": "date"},
+      "custom_fields": {"type": "object", "properties": {}}
+    }
+  }
+}

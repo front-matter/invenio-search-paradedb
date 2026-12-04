@@ -1,0 +1,43 @@
+{
+  "columns": {
+    "f_edge_ngram_a3476c56": "pdb.edge_ngram(1,20,'lowercase=true')",
+    "f_kw": "pdb.literal",
+    "f_unicode_words_4796de71": "pdb.unicode_words"
+  },
+  "fields": {
+    "$schema": "keyword f_kw",
+    "affiliations.@v": "keyword f_kw",
+    "affiliations.id": "keyword f_kw",
+    "affiliations.name": "keyword f_kw",
+    "affiliations.name.suggest": "text f_unicode_words_4796de71",
+    "affiliations.name.suggest._2gram": "text f_unicode_words_4796de71",
+    "affiliations.name.suggest._3gram": "text f_unicode_words_4796de71",
+    "affiliations.name.suggest._index_prefix": "text f_edge_ngram_a3476c56 search=pdb.unicode_words",
+    "created": "date f_kw",
+    "family_name": "text f_unicode_words_4796de71",
+    "given_name": "text f_unicode_words_4796de71",
+    "id": "keyword f_kw",
+    "identifiers.identifier": "keyword f_kw",
+    "identifiers.identifier.suggest": "text f_unicode_words_4796de71",
+    "identifiers.identifier.suggest._2gram": "text f_unicode_words_4796de71",
+    "identifiers.identifier.suggest._3gram": "text f_unicode_words_4796de71",
+    "identifiers.identifier.suggest._index_prefix": "text f_edge_ngram_a3476c56 search=pdb.unicode_words",
+    "identifiers.scheme": "keyword f_kw",
+    "indexed_at": "date f_kw",
+    "name": "text f_unicode_words_4796de71",
+    "name.suggest": "text f_unicode_words_4796de71",
+    "name.suggest._2gram": "text f_unicode_words_4796de71",
+    "name.suggest._3gram": "text f_unicode_words_4796de71",
+    "name.suggest._index_prefix": "text f_edge_ngram_a3476c56 search=pdb.unicode_words",
+    "name_sort": "keyword f_kw",
+    "pid.obj_type": "keyword f_kw",
+    "pid.pid_type": "keyword f_kw",
+    "pid.pk": "number f_kw",
+    "pid.status": "keyword f_kw",
+    "tags": "keyword f_kw",
+    "updated": "date f_kw",
+    "uuid": "keyword f_kw",
+    "version_id": "number f_kw"
+  },
+  "warnings": []
+}

@@ -1,0 +1,37 @@
+{
+  "columns": {
+    "f_kw": "pdb.literal",
+    "f_unicode_words_4796de71": "pdb.unicode_words"
+  },
+  "fields": {
+    "$schema": "keyword f_kw",
+    "closed": "date f_kw",
+    "created": "date f_kw",
+    "description": "text f_unicode_words_4796de71",
+    "expires_at": "date f_kw",
+    "files.enabled": "boolean f_kw",
+    "grants": "keyword f_kw",
+    "id": "keyword f_kw",
+    "is_closed": "boolean f_kw",
+    "is_locked": "boolean f_kw",
+    "is_open": "boolean f_kw",
+    "last_activity_at": "date f_kw",
+    "last_reply.$schema": "keyword f_kw",
+    "last_reply.created": "date f_kw",
+    "last_reply.id": "keyword f_kw",
+    "last_reply.parent_id": "keyword f_kw",
+    "last_reply.request_id": "keyword f_kw",
+    "last_reply.type": "keyword f_kw",
+    "last_reply.updated": "date f_kw",
+    "last_reply.uuid": "keyword f_kw",
+    "last_reply.version_id": "keyword f_kw",
+    "number": "keyword f_kw",
+    "status": "keyword f_kw",
+    "title": "text f_unicode_words_4796de71",
+    "type": "keyword f_kw",
+    "updated": "date f_kw",
+    "uuid": "keyword f_kw",
+    "version_id": "number f_kw"
+  },
+  "warnings": []
+}
