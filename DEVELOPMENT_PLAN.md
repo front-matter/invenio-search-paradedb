@@ -120,12 +120,9 @@ Target: the change is fully backward compatible and can be proposed upstream.
 - [x] Tests: the existing suite passes against OpenSearch 2.19.1 (plus
       black/isort/pydocstyle), and `tests/test_backends.py` adds a dummy
       backend.
-- [x] Committed on the fork's `feat/search-backends` branch. It is not pushed
-      yet.
-- [ ] Push the branch, then add
-      `[tool.uv.sources] invenio-search = { git = …, branch = "feat/search-backends" }`
-      here and run `uv lock`. Until then, test locally with
-      `uv pip install -e ../invenio-search`.
+- [x] Pushed to the fork's `feat/search-backends` branch. This package pins it
+      with `[tool.uv.sources]`, and `uv.lock` records the commit. Run
+      `uv lock --upgrade-package invenio-search` after pushing to the branch.
 - [ ] Open the upstream PR (phase 6).
 
 In this package:

@@ -18,7 +18,8 @@ dependencies = [
   "invenio-db[postgresql]>=2.2.0,<3.0.0",
   # invenio-search provides the extension/CLI and (for now) the opensearch-dsl
   # query builder that InvenioRDM modules use to construct queries. The DSL is
-  # used purely client-side; no OpenSearch server is required.
+  # used purely client-side; no OpenSearch server is required. The backend
+  # interface comes from the fork pinned in [tool.uv.sources].
   "invenio-search[opensearch2]>=3.1.3,<4.0.0",
   "structlog>=25.1.0",
 ]
@@ -49,6 +50,10 @@ invenio_search_paradedb = "invenio_search_paradedb:InvenioSearchParadeDB"
 # (see DEVELOPMENT_PLAN.md, phase 1). Ignored by invenio-search 3.x.
 [project.entry-points."invenio_search.backends"]
 paradedb = "invenio_search_paradedb.backend:ParadeDBBackend"
+
+# Backend interface (DEVELOPMENT_PLAN.md, phase 1) until released upstream.
+[tool.uv.sources]
+invenio-search = { git = "https://github.com/front-matter/invenio-search", branch = "feat/search-backends" }
 
 [build-system]
 requires = ["hatchling"]
