@@ -55,23 +55,53 @@ invenio-search  ── backend registry (SEARCH_BACKEND, entry point
 
 ### Storage model (per Invenio index)
 
-- Schema `search` (configurable). There is one table per concrete index, for
-  example `search."rdmrecords-records-record-v7.0.0"`, with these columns:
-  - `id text primary key`
-  - `version bigint` (external versioning, so `version_type=external_gte`
-    semantics carry over)
-  - `doc jsonb` (the full `_source`)
-  - generated or expression columns for mapped fields where needed.
-- One BM25 index per table, built from the OpenSearch mapping:
-  - `text` → tokenised field (default/ICU tokenizer, analyzer best-effort)
-  - `keyword` → raw/literal tokenizer (exact match, facets, sort)
-  - `date`, `long`, `integer`, `float`, `boolean` → fast fields for ranges,
-    sort and aggregations
-  - `nested` / `object` → JSON field paths. Nested-query semantics have to
-    be emulated (see risks).
-- Alias registry table `search.aliases(alias, index_name, is_write_index)`.
-  Searches against an alias expand to a `UNION ALL` over its member tables.
-  Usually there is one member, so it's a plain table scan.
+These findings come from testing against pg_search 0.27.1 (phase 2):
+
+- There is **one BM25 index per table**, which ParadeDB enforces. PostgreSQL
+  allows **at most 32 index columns** (`INDEX_MAX_KEYS`). The RDM record
+  mapping has more than 400 fields, so one indexed expression per field is not
+  possible.
+- Tokenizers are set by casts (`col::pdb.unicode_words('ascii_folding=true')`).
+  `key_field` is deprecated: the first index column is the key.
+- Text→timestamp casts and `jsonb_build_object` are not `IMMUTABLE`, so
+  projections can't be computed inside index expressions.
+- A `jsonb` column cast to `pdb.literal` is a *fast* JSON field. Term, range
+  (numbers, and RFC 3339 dates detected from strings) and `exists` queries
+  work on its sub-paths, for example `f_kw.stats.views`. Flat dotted keys
+  (`{"a.b": 1}`) are addressed the same way as nested objects. Phrases do not
+  match across array elements, like OpenSearch's `position_increment_gap`.
+- Queries can override the query-time tokenizer
+  (`paradedb.match(..., tokenizer => '{"type": "unicode_words", ...}')`),
+  which is how `search_analyzer` is honoured.
+
+The design that follows from this:
+
+- Schema `search` (configurable) holds:
+  - The catalog tables `_indices` (name, table, uuid, original mappings and
+    settings), `_aliases` (alias, index, `is_write_index`, filter) and
+    `_templates` (legacy, composable and component templates).
+  - One table per concrete index, named after the index (shortened with a
+    hash beyond 63 bytes), with these columns:
+    - `id text primary key`
+    - `version bigint`, used for `version_type=external_gte`
+    - `seq_no bigint`
+    - `doc jsonb`, the full `_source`
+    - one `jsonb` **projection column per tokenizer**:
+      - `f_kw` (`pdb.literal`) holds keyword, number, date, boolean, ip,
+        `flat_object` and range bounds (`<path>.gte`/`<path>.lte`).
+      - `f_<tokenizer>_<hash>` holds the text fields that share an analyzer.
+- Projections are flat objects keyed by the full OpenSearch path
+  (`{"metadata.title.keyword": "…"}`). They are computed in Python at write
+  time by `IndexLayout.project()`, which handles:
+  - multi-fields, `copy_to`, `ignore_above` and `enabled: false`
+  - date normalisation to RFC 3339 UTC
+  - number and boolean coercion
+  - `dynamic` (strict, false, true) and `dynamic_templates`
+- The v14 mappings need 2–4 projection columns per index. Columns for
+  analyzers referenced by dynamic templates are created up front.
+- One BM25 index per table:
+  `USING bm25 (id, (f_kw::pdb.literal), (f_…::pdb.unicode_words(…)), …)`.
+- Searches against an alias expand to its member tables (phase 3).
 - `refresh`/`flush` are no-ops, because Postgres is transactional and ParadeDB
   indexes on commit.
 
@@ -134,16 +164,41 @@ In this package:
       passes against the live ParadeDB.
 
 ### Phase 2: index management (mapping → DDL)
-- `MappingTranslator`: walk an OpenSearch 2 mapping JSON and emit
-  `CREATE TABLE` and `CREATE INDEX … USING bm25 (…) WITH (key_field='id')`.
-- Facade: `indices.create`, `exists`, `delete`, `get`, `put_alias`,
-  `get_alias`, `update_aliases`, `put_mapping` (additive only, which rebuilds
-  the BM25 index) and `refresh`/`flush` (no-op).
-- Templates (`put_template`, `put_index_template`, component templates) are
-  stored in a registry table and applied when a matching index is created.
-  `invenio-stats` needs these for its monthly event indices.
-- Fixtures: snapshot tests over the real v14 mappings (rdm-records,
-  communities, users, vocabularies, requests, stats).
+- [x] `analysis.py`: maps OpenSearch built-in and custom analyzers and
+      normalizers to ParadeDB tokenizers. Covered: lowercase, asciifolding,
+      edge_ngram/ngram (filter or tokenizer), stemmer, stop, keyword,
+      whitespace, simple and ICU. Lossy cases (char filters, shingles,
+      `preserve_original`) are reported as warnings.
+- [x] `mapping.py`: `translate()` turns a mapping into an `IndexLayout` (field
+      specs with kind, column, index/search tokenizer and nested path), and
+      `IndexLayout.project()` computes projections and new dynamic mappings.
+- [x] `templates.py`: settings normalisation, strict (put_mapping) and
+      overriding (template) mapping merges, template resolution (the
+      highest-priority composable template with its components, otherwise
+      legacy templates by `order`).
+- [x] `catalog.py` + `ddl.py`: catalog bootstrap (advisory lock), name
+      resolution (wildcards, comma lists, aliases), quoted identifiers, bound
+      parameters only.
+- [x] Facade `indices.*`:
+  - `create` (applies templates), `delete`, `exists`, `get`
+  - `get_mapping`, `get_field_mapping`, `put_mapping` (additive only;
+    reprojects only the rows that contain the new fields, adds a column and
+    rebuilds the BM25 index for a new analyzer)
+  - `get_settings`, `put_settings`, `refresh`/`flush` (no-op)
+  - `put_alias`, `get_alias`, `exists_alias`, `delete_alias`, `update_aliases`
+  - legacy and composable templates, plus `cluster.*_component_template`
+- [x] opensearch-py behaviour: `NotFoundError`/`RequestError` with
+      OpenSearch-shaped bodies, `ignore=[…]`, transport kwargs accepted.
+- [x] Tests:
+  - all 43 v14 `os-v2` mappings and templates as fixtures, with snapshot
+    tests (`UPDATE_SNAPSHOTS=1` to regenerate)
+  - every v14 mapping created in live ParadeDB
+  - every emitted tokenizer cast accepted by ParadeDB
+  - invenio-search's own `invenio index init`/`destroy` CLI running unchanged
+    against ParadeDB
+- Known gaps (tracked in the risks table): `geo_point`/`geo_shape` and
+  `percolator` are not indexed, data streams are plain indices, and `join`
+  fields are indexed as keywords (`<field>.name`, `<field>.parent`).
 
 ### Phase 3: documents and core search
 - Facade: `index`, `create`, `get`, `delete`, `bulk` (NDJSON actions, per-item
@@ -204,6 +259,11 @@ In this package:
 | Aggregation performance on large tables (stats) | Fast fields, partial indexes, materialised rollups for stats if needed |
 | Search load on the primary DB | `SEARCH_PARADEDB_DATABASE_URI` can point at a read replica or a dedicated ParadeDB |
 | ParadeDB API churn (pre-1.0) | Pin a minimum version, check it at startup, run CI against a pinned image |
+| `percolator` fields (OAI-PMH sets in invenio-oaiserver) are not indexed | Phase 3/5: evaluate set queries in SQL at harvest time, or store set queries and match on write |
+| `geo_point`/`geo_shape` (record locations) are not indexed | Not used by default RDM search; document. Could use PostGIS columns later |
+| Analysis differences: `char_filter` (`strip_special_chars`), `preserve_original`, shingles for `search_as_you_type` | Warnings at translation time; compare autocomplete results in phase 5 |
+| Data streams (audit logs, job logs) | A data stream is a plain index created from the template on first write |
+| Dynamic fields mutate the cached layout before the caller persists them | Phase 3 writer persists new mappings in the same transaction, and drops the cached layout on failure |
 | `invenio-search` change not accepted upstream | Maintain the fork; the change is small and confined to backend selection |
 
 ## 5. Dependency summary
