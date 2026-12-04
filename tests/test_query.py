@@ -254,9 +254,18 @@ def test_qs_object_field_expands() -> None:
     ]
 
 
-def test_qs_syntax_error() -> None:
+@pytest.mark.parametrize(
+    "query", ["title:(unbalanced", "id:test!", "10.1234/abcd", "a]b"]
+)
+def test_qs_syntax_error(query: str) -> None:
+    # like Lucene's classic parser in OpenSearch
     with pytest.raises(UnsupportedQueryError):
-        _qs("title:(unbalanced")
+        _qs(query)
+
+
+def test_qs_escaped_syntax_characters() -> None:
+    assert _qs(r"ident:10.1234\/abcd")["match"]["ident"]["query"] == "10.1234/abcd"
+    assert _qs(r"ident:test\!")["match"]["ident"]["query"] == "test!"
 
 
 def test_qs_negation_only() -> None:

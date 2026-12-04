@@ -25,6 +25,9 @@ Fields = list[tuple[FieldSpec, float]]
 
 _WILDCARD = re.compile(r"(?<!\\)[*?]")
 _ESCAPE = re.compile(r"\\(.)")
+# Syntax characters luqum accepts inside a word but Lucene's classic query
+# parser (OpenSearch) rejects unless escaped: "test!" and "10.1234/abcd".
+_INVALID_IN_WORD = re.compile(r"(?<!\\)[!/]")
 
 
 def unescape(value: str) -> str:
@@ -66,6 +69,10 @@ class _Translator:
     def word(
         self, value: str, fields: Fields, explicit: bool, fuzzy: Any = None
     ) -> dict:
+        if _INVALID_IN_WORD.search(value):
+            raise UnsupportedQueryError(
+                f"Failed to parse query: unescaped syntax character in [{value}]"
+            )
         if value == "*":
             return self.leaf(
                 fields, lambda s, b: {"exists": {"field": s.path}}, explicit
