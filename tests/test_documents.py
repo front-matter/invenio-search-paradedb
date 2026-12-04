@@ -281,3 +281,29 @@ def test_ids_with_punctuation(rec: ParadeDBClient) -> None:
         assert sorted(h["_id"] for h in hits) == ["abcd-1234", "oaiset-c:2"], query
     hits = rec.search(index="rec", body={"query": {"ids": {"values": ["abcd"]}}})
     assert hits["hits"]["hits"] == []
+
+
+def test_bodies_are_serialized_like_opensearch_py(rec: ParadeDBClient) -> None:
+    """UUIDs, dates and Decimals are accepted, as opensearch-py's serializer does."""
+    import uuid
+    from datetime import date
+    from decimal import Decimal
+
+    doc_id = uuid.uuid4()
+    rec.index(
+        index="rec",
+        id=str(doc_id),
+        body={
+            "title": "x",
+            "type": doc_id,
+            "views": Decimal("3"),
+            "meta": {"d": date(2020, 1, 2)},
+        },
+    )
+    hits = rec.search(
+        index="rec", body={"query": {"term": {"type": doc_id}}}, scroll="1m"
+    )
+    assert [h["_id"] for h in hits["hits"]["hits"]] == [str(doc_id)]
+    assert rec.get(index="rec", id=str(doc_id))["_source"]["meta"] == {
+        "d": "2020-01-02"
+    }

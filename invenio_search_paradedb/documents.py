@@ -38,7 +38,7 @@ from .catalog import IndexRecord
 from .ddl import quote_ident
 from .exceptions import MapperParsingError
 from .indices import validate_index_name
-from .responses import api, search_error
+from .responses import api, jsonable, search_error
 from .source import filter_source, source_params
 from .templates import merge_mappings
 
@@ -109,7 +109,8 @@ def parse_bulk(body: Any, index: str | None) -> list[Action]:
     else:
         lines = list(body)
     items = [
-        json.loads(line) if isinstance(line, (str, bytes)) else line for line in lines
+        json.loads(line) if isinstance(line, (str, bytes)) else jsonable(line)
+        for line in lines
     ]
     actions: list[Action] = []
     pos = 0
@@ -522,6 +523,8 @@ class Documents:
         }
 
     def _single(self, action: Action) -> dict[str, Any]:
+        if isinstance(action.source, (dict, list)):
+            action.source = jsonable(action.source)
         ((op, outcome),) = self.execute([action])
         if not outcome.ok:
             if "error" in outcome.body:

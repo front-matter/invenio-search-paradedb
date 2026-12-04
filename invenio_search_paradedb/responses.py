@@ -7,6 +7,7 @@ the same exception classes with the same body shape.
 """
 
 import functools
+import json
 from collections.abc import Callable
 from typing import Any
 
@@ -16,6 +17,7 @@ from opensearchpy.exceptions import (
     RequestError,
     TransportError,
 )
+from opensearchpy.serializer import JSONSerializer
 
 _EXCEPTIONS: dict[int, type[TransportError]] = {
     400: RequestError,
@@ -105,6 +107,19 @@ def index_not_found(name: str) -> TransportError:
     )
 
 
+_SERIALIZER = JSONSerializer()
+
+
+def jsonable(body: Any) -> Any:
+    """A request body as JSON, like opensearch-py would send it.
+
+    opensearch-py serialises bodies with its JSONSerializer, which accepts
+    UUIDs, dates, Decimals and other values plain ``json`` does not; Invenio
+    relies on that (e.g. UUIDs in term queries).
+    """
+    return json.loads(_SERIALIZER.dumps(body))
+
+
 def api(func: Callable[..., Any]) -> Callable[..., Any]:
     """Handle opensearch-py's ``ignore`` and transport keyword arguments.
 
@@ -119,6 +134,8 @@ def api(func: Callable[..., Any]) -> Callable[..., Any]:
             ignore = (ignore,)
         for key in TRANSPORT_PARAMS:
             kwargs.pop(key, None)
+        if isinstance(kwargs.get("body"), (dict, list)):
+            kwargs["body"] = jsonable(kwargs["body"])
         try:
             return func(*args, **kwargs)
         except TransportError as exc:
