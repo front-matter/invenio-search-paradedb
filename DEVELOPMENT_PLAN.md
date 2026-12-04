@@ -91,31 +91,50 @@ invenio-search  ── backend registry (SEARCH_BACKEND, entry point
 
 ### Phase 1: backend abstraction in invenio-search (fork `front-matter/invenio-search`, branch `feat/search-backends`)
 Target: the change is fully backward compatible and can be proposed upstream.
-- `invenio_search/backends/base.py`: a `SearchBackend` protocol with:
-  - `name`
-  - `build_client(app) -> client`
-  - `mappings_subfolder() -> str` (replaces the hard-coded logic in
+- [x] `invenio_search/backends/base.py`: a `SearchBackend` base class (bound
+      to the app in `__init__`) with:
+  - `name` and `capabilities` (for example `{"templates", "scroll", "pit"}`)
+  - `build_client() -> client`
+  - `mappings_subfolder(module) -> str` (replaces the hard-coded logic in
     `_get_mappings_module`)
-  - `distribution` / `version` (for `check_search_version`)
-  - optional `capabilities` (for example `{"templates", "scroll", "pit"}`)
-- `invenio_search/backends/opensearch.py` holds today's logic, moved there
-  from `engine.py` and `ext._client_builder`.
-- New config `SEARCH_BACKEND = "opensearch"`, resolved via the
-  `invenio_search.backends` entry-point group.
-- `engine.py` keeps exporting `dsl` (the query builder) unchanged. `search` and
-  `SearchEngine` stay for the OpenSearch backend. `SEARCH_DISTRIBUTION` reports
-  the active backend.
-- `_SearchState`: `client`, `cluster_version` and `cluster_distribution`
-  delegate to the backend. Index, alias and template management keeps calling
-  `client.indices.*`, so the ParadeDB facade only has to implement those
-  calls. `flush_and_refresh` calls `cluster.health`, so the facade fakes it.
-- CLI (`invenio index init/destroy/check`) keeps working unchanged through the
-  facade.
-- Tests: run the existing suite against `opensearch2`, and add a
-  dummy-backend test.
-- In invenio-search-paradedb, add
-  `[tool.uv.sources] invenio-search = { git = …, branch = "feat/search-backends" }`
-  until the change is released.
+  - `distribution` / `version` (of the client library, or for ParadeDB the
+    minimum supported `pg_search`)
+  - `cluster_info(client)` (defaults to reading `client.info()`) and
+    `is_compatible(distribution, version)`, which take the *full* server
+    version because `pg_search` is still 0.x
+- [x] `invenio_search/backends/opensearch.py` holds today's logic, moved there
+      from `ext._client_builder`, `ext._get_mappings_module` and the
+      `index check` version rules.
+- [x] New config `SEARCH_BACKEND = "opensearch"`, resolved via the
+      `invenio_search.backends` entry-point group (a backend class is also
+      accepted). Unknown names raise `UnknownSearchBackendError`.
+- [x] `engine.py` is unchanged: it still exports `dsl`, `search`,
+      `SearchEngine` and `SEARCH_DISTRIBUTION`. `SEARCH_DISTRIBUTION`
+      describes the installed DSL/client library, not the active backend,
+      because consumers use it to pick DSL dialects. The active backend is
+      `current_search.backend`.
+- [x] `_SearchState`: `client`, `cluster_version` and `cluster_distribution`
+      delegate to the backend. Index, alias and template management keeps
+      calling `client.indices.*`.
+- [x] CLI: `invenio index check` uses `backend.is_compatible`.
+- [x] Tests: the existing suite passes against OpenSearch 2.19.1 (plus
+      black/isort/pydocstyle), and `tests/test_backends.py` adds a dummy
+      backend.
+- [x] Committed on the fork's `feat/search-backends` branch. It is not pushed
+      yet.
+- [ ] Push the branch, then add
+      `[tool.uv.sources] invenio-search = { git = …, branch = "feat/search-backends" }`
+      here and run `uv lock`. Until then, test locally with
+      `uv pip install -e ../invenio-search`.
+- [ ] Open the upstream PR (phase 6).
+
+In this package:
+- [x] `ParadeDBBackend` implements the interface. It builds a
+      `ParadeDBClient` from `SEARCH_PARADEDB_DATABASE_URI`, falling back to
+      `SQLALCHEMY_DATABASE_URI`.
+- [x] `ParadeDBClient` facade: `info` (reports `paradedb` and the installed
+      `pg_search` version), `ping` and `cluster.health`. `invenio index check`
+      passes against the live ParadeDB.
 
 ### Phase 2: index management (mapping → DDL)
 - `MappingTranslator`: walk an OpenSearch 2 mapping JSON and emit

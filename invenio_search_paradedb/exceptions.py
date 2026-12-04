@@ -15,3 +15,7 @@ class UnsupportedQueryError(ParadeDBError):
 
 class UnsupportedMappingError(ParadeDBError):
     """A search mapping cannot be translated to a ParadeDB BM25 index."""
+
+
+class ConfigurationError(ParadeDBError):
+    """The application configuration is missing or invalid."""

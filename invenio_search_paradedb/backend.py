@@ -1,32 +1,82 @@
 """ParadeDB implementation of the invenio-search backend interface.
 
-Skeleton only. The interface it implements is defined in invenio-search as
-part of phase 1 of DEVELOPMENT_PLAN.md; methods are filled in during
-phases 2-4.
+Selected with ``SEARCH_BACKEND = "paradedb"``. The interface is
+``invenio_search.backends.base.SearchBackend`` (phase 1 of
+DEVELOPMENT_PLAN.md).
 """
 
-from typing import Any
+from collections.abc import Sequence
 
-from flask import Flask
+from invenio_search.backends.base import SearchBackend
+from sqlalchemy import create_engine
+
+from .client import DISTRIBUTION, ParadeDBClient
+from .config import SEARCH_PARADEDB_MIN_EXTENSION_VERSION, SEARCH_PARADEDB_SCHEMA
+from .exceptions import ConfigurationError
+from .extension import parse_version
 
 
-class ParadeDBBackend:
+class ParadeDBBackend(SearchBackend):
     """Search backend storing documents in PostgreSQL with BM25 indexes."""
 
     name = "paradedb"
+    # Filled in as the facade grows (templates in phase 2, scroll in phase 3).
+    capabilities = frozenset()
 
-    def __init__(self, app: Flask) -> None:
-        """Bind the backend to a Flask application."""
-        self.app = app
+    @property
+    def distribution(self) -> str:
+        """Distribution reported by :meth:`ParadeDBClient.info`."""
+        return DISTRIBUTION
 
-    def client(self) -> Any:
-        """Return an OpenSearch-compatible client facade (phase 3)."""
-        raise NotImplementedError("ParadeDB client facade not implemented yet")
+    @property
+    def _min_extension_version(self) -> str:
+        return self.app.config.get(
+            "SEARCH_PARADEDB_MIN_EXTENSION_VERSION",
+            SEARCH_PARADEDB_MIN_EXTENSION_VERSION,
+        )
 
-    def mappings_subfolder(self) -> str:
+    @property
+    def version(self) -> tuple[int, ...]:
+        """Minimum supported ``pg_search`` version."""
+        return parse_version(self._min_extension_version)
+
+    def build_client(self) -> ParadeDBClient:
+        """Build the facade for ``SEARCH_PARADEDB_DATABASE_URI``.
+
+        Falls back to ``SQLALCHEMY_DATABASE_URI`` when it is not set.
+
+        :raises ConfigurationError: if neither URI is configured.
+        """
+        config = self.app.config
+        uri = config.get("SEARCH_PARADEDB_DATABASE_URI") or config.get(
+            "SQLALCHEMY_DATABASE_URI"
+        )
+        if not uri:
+            raise ConfigurationError(
+                "Set SEARCH_PARADEDB_DATABASE_URI or SQLALCHEMY_DATABASE_URI"
+            )
+        return ParadeDBClient(
+            engine=create_engine(uri, pool_pre_ping=True),
+            schema=config.get("SEARCH_PARADEDB_SCHEMA", SEARCH_PARADEDB_SCHEMA),
+        )
+
+    def mappings_subfolder(self, module: str) -> str:
         """Folder from which modules' search mappings are loaded.
 
         ParadeDB reuses the OpenSearch 2 mappings shipped by InvenioRDM modules
         and translates them to BM25 index definitions (phase 2).
         """
         return "os-v2"
+
+    def cluster_info(self, client: ParadeDBClient) -> tuple[str, list[int]]:
+        """Return ``("paradedb", <pg_search version>)``."""
+        version = client.info()["version"]
+        return version["distribution"], list(parse_version(version["number"]))
+
+    def is_compatible(
+        self, cluster_distribution: str, cluster_version: Sequence[int]
+    ) -> bool:
+        """Whether the server runs ``pg_search`` at or above the minimum."""
+        return cluster_distribution == DISTRIBUTION and tuple(cluster_version) >= tuple(
+            self.version
+        )

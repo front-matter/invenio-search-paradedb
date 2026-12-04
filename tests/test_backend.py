@@ -1,0 +1,111 @@
+import os
+from collections.abc import Iterator
+
+import pytest
+from click.testing import CliRunner
+from flask import Flask
+from flask.cli import ScriptInfo
+from invenio_search import InvenioSearch
+from invenio_search.backends import resolve_backend
+from invenio_search.cli import index as index_cmd
+
+from invenio_search_paradedb import InvenioSearchParadeDB
+from invenio_search_paradedb.backend import ParadeDBBackend
+from invenio_search_paradedb.client import ParadeDBClient
+from invenio_search_paradedb.exceptions import ConfigurationError
+
+
+def _search_app(**config: object) -> Flask:
+    app = Flask("testapp")
+    app.config.update(TESTING=True, SEARCH_BACKEND="paradedb", **config)
+    InvenioSearchParadeDB(app)
+    InvenioSearch(app, entry_point_group_mappings=None)
+    return app
+
+
+@pytest.fixture
+def live_app() -> Iterator[Flask]:
+    uri = os.environ.get("PARADEDB_TEST_URI")
+    if not uri:
+        pytest.skip("PARADEDB_TEST_URI not set")
+    app = _search_app(SEARCH_PARADEDB_DATABASE_URI=uri)
+    with app.app_context():
+        yield app
+    app.extensions["invenio-search"].client.engine.dispose()
+
+
+def test_entry_point_resolves() -> None:
+    assert resolve_backend("paradedb") is ParadeDBBackend
+
+
+def test_backend_selected_by_config() -> None:
+    app = _search_app()
+    backend = app.extensions["invenio-search"].backend
+    assert isinstance(backend, ParadeDBBackend)
+    assert backend.distribution == "paradedb"
+    assert backend.version == (0, 25, 0)
+    assert backend.mappings_subfolder("any.module") == "os-v2"
+
+
+def test_build_client_needs_database_uri() -> None:
+    app = _search_app()
+    with pytest.raises(ConfigurationError):
+        app.extensions["invenio-search"]._client_builder()
+
+
+@pytest.mark.parametrize(
+    ("config", "expected_db"),
+    [
+        ({"SQLALCHEMY_DATABASE_URI": "postgresql+psycopg2://u:p@h/records"}, "records"),
+        (
+            {
+                "SQLALCHEMY_DATABASE_URI": "postgresql+psycopg2://u:p@h/records",
+                "SEARCH_PARADEDB_DATABASE_URI": "postgresql+psycopg2://u:p@h/search",
+            },
+            "search",
+        ),
+    ],
+)
+def test_build_client_uri_precedence(config: dict, expected_db: str) -> None:
+    app = _search_app(**config)
+    client = app.extensions["invenio-search"].client
+    assert isinstance(client, ParadeDBClient)
+    assert client.engine.url.database == expected_db
+    assert client.schema == "search"
+
+
+@pytest.mark.parametrize(
+    ("distribution", "version", "expected"),
+    [
+        ("paradedb", [0, 27, 1], True),
+        ("paradedb", [0, 25, 0], True),
+        ("paradedb", [1, 0], True),
+        ("paradedb", [0, 24, 9], False),
+        ("opensearch", [2, 19, 1], False),
+    ],
+)
+def test_is_compatible(distribution: str, version: list[int], expected: bool) -> None:
+    backend = ParadeDBBackend(_search_app())
+    assert backend.is_compatible(distribution, version) is expected
+
+
+@pytest.mark.paradedb
+def test_live_cluster_info(live_app: Flask) -> None:
+    state = live_app.extensions["invenio-search"]
+    assert state.cluster_distribution == "paradedb"
+    assert state.cluster_version >= [0, 25, 0]
+    assert state.client.ping() is True
+    assert state.client.cluster.health(wait_for_status="yellow")["status"] == "green"
+
+
+@pytest.mark.paradedb
+@pytest.mark.parametrize(
+    ("min_version", "exit_ok"),
+    [("0.25.0", True), ("999.0.0", False)],
+)
+def test_live_index_check(live_app: Flask, min_version: str, exit_ok: bool) -> None:
+    live_app.config["SEARCH_PARADEDB_MIN_EXTENSION_VERSION"] = min_version
+    result = CliRunner().invoke(
+        index_cmd, ["check"], obj=ScriptInfo(create_app=lambda: live_app)
+    )
+    assert (result.exit_code == 0) is exit_ok, result.output

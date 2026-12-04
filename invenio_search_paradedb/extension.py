@@ -11,7 +11,7 @@ from .exceptions import ExtensionNotInstalledError
 log = structlog.get_logger().bind(service="invenio-search-paradedb")
 
 
-def _parse_version(version: str) -> tuple[int, ...]:
+def parse_version(version: str) -> tuple[int, ...]:
     """Parse ``"0.25.2"`` into ``(0, 25, 2)``, ignoring non-numeric suffixes."""
     parts = []
     for part in version.split("."):
@@ -50,7 +50,7 @@ def ensure_extension(conn: Connection, min_version: str, create: bool = False) -
             "pg_search extension is not installed; use a ParadeDB image or run "
             "'CREATE EXTENSION pg_search'"
         )
-    if _parse_version(version) < _parse_version(min_version):
+    if parse_version(version) < parse_version(min_version):
         raise ExtensionNotInstalledError(
             f"pg_search {version} is older than the required {min_version}"
         )

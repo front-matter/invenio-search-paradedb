@@ -1,7 +1,7 @@
 import pytest
 
 from invenio_search_paradedb.exceptions import ExtensionNotInstalledError
-from invenio_search_paradedb.extension import _parse_version, ensure_extension
+from invenio_search_paradedb.extension import ensure_extension, parse_version
 
 
 @pytest.mark.parametrize(
@@ -14,13 +14,13 @@ from invenio_search_paradedb.extension import _parse_version, ensure_extension
     ],
 )
 def test_parse_version(version: str, expected: tuple[int, ...]) -> None:
-    assert _parse_version(version) == expected
+    assert parse_version(version) == expected
 
 
 @pytest.mark.paradedb
 def test_ensure_extension_live(paradedb_conn) -> None:
     version = ensure_extension(paradedb_conn, "0.25.0", create=True)
-    assert _parse_version(version) >= (0, 25, 0)
+    assert parse_version(version) >= (0, 25, 0)
 
 
 @pytest.mark.paradedb
