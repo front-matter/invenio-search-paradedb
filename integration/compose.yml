@@ -1,0 +1,19 @@
+# Extra services for the integration runs (ParadeDB comes from ../compose.yml).
+# OpenSearch is only needed for baseline runs (run.py --backend opensearch).
+services:
+  redis:
+    image: redis:7
+    ports:
+      - "6379:6379"
+  rabbitmq:
+    image: rabbitmq:3
+    ports:
+      - "5672:5672"
+  opensearch:
+    image: opensearchproject/opensearch:2.19.1
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      OPENSEARCH_JAVA_OPTS: "-Xms1g -Xmx1g"
+    ports:
+      - "9200:9200"

@@ -1,0 +1,42 @@
+# Integration environment: InvenioRDM v14 module test suites against ParadeDB.
+# Not part of the package; see integration/README.md.
+[project]
+name = "invenio-search-paradedb-integration"
+version = "0"
+requires-python = ">=3.14"
+dependencies = [
+  "invenio-app-rdm[opensearch2]==14.0.7",
+  "invenio-rdm-records==32.3.3",
+  "invenio-records-resources==10.2.4",
+  "invenio-drafts-resources==10.1.1",
+  "invenio-communities==28.3.0",
+  "invenio-vocabularies==13.1.2",
+  "invenio-requests==14.1.1",
+  "invenio-users-resources==12.1.2",
+  "invenio-stats==6.2.0",
+  "invenio-jobs==10.1.2",
+  "invenio-audit-logs==3.0.2",
+  "invenio-collections==9.1.1",
+  "invenio-checks==10.2.1",
+  "invenio-indexer==5.0.1",
+  "invenio-oaiserver==5.1.2",
+  "invenio-search-paradedb",
+  # test extras of the modules
+  "invenio-app>=3.0.0,<4.0.0",
+  "invenio-db[postgresql,versioning]>=2.2.0,<3.0.0",
+  "invenio-s3>=5.0.0,<6.0.0",
+  "invenio-github>=6.0.0,<7.0.0",
+  "invenio-vcs>=0.0.0,<1.0.0",
+  "psutil>=7.0.0",
+  "pytest-invenio>=4.0.0,<5.0.0",
+  "pytest-mock>=1.6.0",
+  "time-machine>=2.12.0,<3.0.0",
+  "tripoli>=2.0.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+invenio-search = { git = "https://github.com/front-matter/invenio-search", branch = "feat/search-backends" }
+invenio-search-paradedb = { path = "..", editable = true }
