@@ -608,3 +608,32 @@ def test_multi_index_search_and_alias_filter(client: ParadeDBClient) -> None:
     )
     assert deleted["deleted"] == 2
     assert client.count(index="r-*")["count"] == 1
+
+
+def test_sort_on_field_mapped_in_some_indices(client: ParadeDBClient) -> None:
+    """Like OpenSearch, indices without the field don't fail the search.
+
+    RDM's record alias spans the mapping versions v2-v7, and only the newest
+    maps stats.* (the "Most viewed" sort).
+    """
+    client.indices.create(
+        index="old", body={"mappings": {"properties": {"t": {"type": "keyword"}}}}
+    )
+    client.indices.create(
+        index="new",
+        body={
+            "mappings": {
+                "properties": {"t": {"type": "keyword"}, "views": {"type": "long"}}
+            }
+        },
+    )
+    client.indices.put_alias(index="old,new", name="all")
+    client.index(index="new", id="a", body={"t": "x", "views": 1})
+    client.index(index="new", id="b", body={"t": "x", "views": 5})
+    client.index(index="old", id="c", body={"t": "x"})
+    hits = client.search(index="all", body={"sort": [{"views": "desc"}]})["hits"][
+        "hits"
+    ]
+    assert [h["_id"] for h in hits] == ["b", "a", "c"]
+    with pytest.raises(RequestError):  # mapped nowhere
+        client.search(index="all", body={"sort": [{"nope": "desc"}]})

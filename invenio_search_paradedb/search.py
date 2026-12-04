@@ -207,6 +207,13 @@ class Searcher:
         params = Params()
         compiled: list[tuple[int, _Target, str, list[tuple[str, str | None]]]] = []
         agg_targets: list[tuple[int, _Target, QueryCompiler, str, bool]] = []
+        mapped = {
+            key.field
+            for key in sort
+            for target in targets
+            if (spec := target.layout.fields.get(key.field)) is not None
+            and spec.kind is not Kind.IGNORED
+        }
         sort_types: list[str | None] = [None] * len(sort)
         for ordinal, target in enumerate(targets):
             if after_doc is not None and ordinal < after_doc[0]:
@@ -243,7 +250,13 @@ class Searcher:
                 node = combine([node], [post], [], [], 0)
             if node.pdb is None:
                 node = Node(pdb=ALL.pdb, sql=node.sql)
-            keys = [self._sort_expr(target, key, params) for key in sort]
+            # OpenSearch fails only the shards (indices) without a mapping for
+            # a sort field and returns the others' hits; aliases often span
+            # several mapping versions (e.g. rdmrecords v2-v7).
+            keys = [
+                self._sort_expr(target, key, params, key.field in mapped)
+                for key in sort
+            ]
             for i, (_, sql_type) in enumerate(keys):
                 if sql_type is None:
                     continue
@@ -283,7 +296,11 @@ class Searcher:
         return _Plan(selects, counts, params, sort, resolved, score_sorted, agg_targets)
 
     def _sort_expr(
-        self, target: _Target, key: SortKey, params: Params
+        self,
+        target: _Target,
+        key: SortKey,
+        params: Params,
+        mapped_elsewhere: bool = False,
     ) -> tuple[str, str | None]:
         """SQL expression (and its type) for a sort key in one table."""
         if key.field == "_score":
@@ -296,7 +313,7 @@ class Searcher:
             return params.bind(target.record.name), "text"
         spec = target.layout.fields.get(key.field)
         if spec is None or spec.kind is Kind.IGNORED:
-            if key.unmapped_type is None:
+            if key.unmapped_type is None and not mapped_elsewhere:
                 raise search_error(
                     400,
                     "query_shard_exception",
