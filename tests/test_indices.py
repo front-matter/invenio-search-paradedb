@@ -407,3 +407,41 @@ def test_records_search_v2(paradedb_engine, schema: str) -> None:
             assert RecordsSearchV2(index="records").filter("term", id="2").count() == 0
         finally:
             state.client.engine.dispose()
+
+
+def test_catalog_cache_across_clients(paradedb_engine, schema: str) -> None:
+    """Two processes (clients) see each other's catalog changes."""
+    a = ParadeDBClient(paradedb_engine, schema)
+    b = ParadeDBClient(paradedb_engine, schema)
+    a.indices.create(index="one", body=BODY)
+    assert b.indices.exists("one")  # b loads and caches the catalog
+    assert not b.indices.exists("two")
+    a.indices.create(index="two", body=BODY)
+    a.indices.put_alias(index="two", name="alias")
+    assert b.indices.exists("two")
+    assert set(b.indices.get_alias(index="alias")) == {"two"}
+    a.indices.delete_alias(index="two", name="alias")
+    assert not b.indices.exists_alias(name="alias")
+    a.indices.delete(index="one")
+    assert not b.indices.exists("one")
+
+
+def test_catalog_cache_ignores_rolled_back_changes(client: ParadeDBClient) -> None:
+    client.indices.create(index="one", body=BODY)
+    with pytest.raises(RuntimeError):
+        with client.catalog.begin() as conn:
+            client.catalog.add_alias(conn, "ghost", "one")
+            # read (and cache) the catalog inside the failing transaction
+            assert any(a.alias == "ghost" for a in client.catalog.aliases(conn))
+            raise RuntimeError("roll back")
+    assert not client.indices.exists_alias(name="ghost")
+    assert not client.indices.exists("ghost")
+
+
+def test_responses_do_not_share_cached_mappings(client: ParadeDBClient) -> None:
+    client.indices.create(index="one", body=BODY)
+    got = client.indices.get_mapping(index="one")
+    got["one"]["mappings"]["properties"].clear()
+    assert (
+        client.indices.get_mapping(index="one")["one"]["mappings"] == BODY["mappings"]
+    )

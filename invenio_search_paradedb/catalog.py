@@ -30,6 +30,7 @@ from .ddl import (
     ALIASES_TABLE,
     CATALOG_LOCK_KEY,
     INDICES_TABLE,
+    META_TABLE,
     TEMPLATES_TABLE,
     catalog_ddl,
     quote_ident,
@@ -88,6 +89,10 @@ class Catalog:
         self._ready = False
         self._lock = threading.Lock()
         self._layouts: dict[str, tuple[str, IndexLayout]] = {}
+        # (version, xmin) of the _meta row -> (indices, aliases)
+        self._snapshot: (
+            tuple[tuple[int, str], dict[str, IndexRecord], list[AliasRecord]] | None
+        ) = None
 
     def table(self, name: str) -> str:
         """Quoted, schema-qualified name of a catalog or index table."""
@@ -128,15 +133,56 @@ class Catalog:
 
     # -- indices -----------------------------------------------------------
 
-    def indices(self, conn: Connection) -> dict[str, IndexRecord]:
-        """All indices by name."""
+    def _state(
+        self, conn: Connection
+    ) -> tuple[dict[str, IndexRecord], list[AliasRecord]]:
+        """Indices and aliases, cached per catalog version.
+
+        Every change to indices or aliases bumps ``_meta.version`` in the same
+        transaction. The cache key also contains the row's ``xmin`` (the
+        writing transaction), so a snapshot read inside a transaction that is
+        rolled back can never be served to other transactions.
+        """
+        key = tuple(
+            conn.execute(
+                text(
+                    f"SELECT version, xmin::text FROM {self.table(META_TABLE)} "
+                    "WHERE id = 1"
+                )
+            ).one()
+        )
+        snapshot = self._snapshot
+        if snapshot is not None and snapshot[0] == key:
+            return snapshot[1], snapshot[2]
         rows = conn.execute(
             text(
                 "SELECT name, table_name, uuid::text, mappings, settings, created_at "
                 f"FROM {self.table(INDICES_TABLE)} ORDER BY name"
             )
         )
-        return {row.name: IndexRecord(*row) for row in rows}
+        indices = {row.name: IndexRecord(*row) for row in rows}
+        rows = conn.execute(
+            text(
+                "SELECT alias, index_name, is_write_index, filter "
+                f"FROM {self.table(ALIASES_TABLE)} ORDER BY alias, index_name"
+            )
+        )
+        aliases = [AliasRecord(*row) for row in rows]
+        self._snapshot = (key, indices, aliases)  # type: ignore[assignment]
+        return indices, aliases
+
+    def _bump(self, conn: Connection) -> None:
+        """Mark the catalog as changed."""
+        conn.execute(
+            text(
+                f"UPDATE {self.table(META_TABLE)} SET version = version + 1 "
+                "WHERE id = 1"
+            )
+        )
+
+    def indices(self, conn: Connection) -> dict[str, IndexRecord]:
+        """All indices by name."""
+        return dict(self._state(conn)[0])
 
     def get_index(
         self, conn: Connection, name: str, for_update: bool = False
@@ -177,6 +223,7 @@ class Catalog:
                 "settings": json.dumps(settings),
             },
         ).one()
+        self._bump(conn)
         return IndexRecord(*row)
 
     def update_index(
@@ -202,6 +249,7 @@ class Catalog:
                 ),
                 params,
             )
+            self._bump(conn)
         self._layouts.pop(name, None)
 
     def delete_index(self, conn: Connection, name: str) -> None:
@@ -210,6 +258,7 @@ class Catalog:
             text(f"DELETE FROM {self.table(INDICES_TABLE)} WHERE name = :name"),
             {"name": name},
         )
+        self._bump(conn)
         self._layouts.pop(name, None)
 
     def layout(self, record: IndexRecord) -> IndexLayout:
@@ -226,13 +275,7 @@ class Catalog:
 
     def aliases(self, conn: Connection) -> list[AliasRecord]:
         """All alias memberships."""
-        rows = conn.execute(
-            text(
-                "SELECT alias, index_name, is_write_index, filter "
-                f"FROM {self.table(ALIASES_TABLE)} ORDER BY alias, index_name"
-            )
-        )
-        return [AliasRecord(*row) for row in rows]
+        return list(self._state(conn)[1])
 
     def add_alias(
         self,
@@ -258,6 +301,7 @@ class Catalog:
                 "filter": json.dumps(filter) if filter is not None else None,
             },
         )
+        self._bump(conn)
 
     def remove_alias(self, conn: Connection, alias: str, index_name: str) -> bool:
         """Remove an alias membership; return whether it existed."""
@@ -268,6 +312,8 @@ class Catalog:
             ),
             {"alias": alias, "index_name": index_name},
         )
+        if result.rowcount:
+            self._bump(conn)
         return result.rowcount > 0
 
     # -- templates ---------------------------------------------------------

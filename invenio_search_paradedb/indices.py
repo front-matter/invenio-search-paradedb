@@ -227,7 +227,7 @@ class IndicesClient:
             return {
                 name: {
                     "aliases": aliases.get(name, {}),
-                    "mappings": indices[name].mappings,
+                    "mappings": deepcopy(indices[name].mappings),
                     "settings": self._settings_view(indices[name]),
                 }
                 for name in names
@@ -273,7 +273,7 @@ class IndicesClient:
         with self.catalog.begin() as conn:
             indices = self.catalog.indices(conn)
             return {
-                name: {"mappings": indices[name].mappings}
+                name: {"mappings": deepcopy(indices[name].mappings)}
                 for name in self.catalog.resolve(conn, index)
             }
 
@@ -298,7 +298,10 @@ class IndicesClient:
                     hit = find_field(mappings, path)
                     if hit:
                         leaf, definition = hit
-                        found[path] = {"full_name": path, "mapping": {leaf: definition}}
+                        found[path] = {
+                            "full_name": path,
+                            "mapping": {leaf: deepcopy(definition)},
+                        }
                 result[name] = {"mappings": found}
         return result
 

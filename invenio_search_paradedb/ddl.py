@@ -16,6 +16,7 @@ INDICES_TABLE = "_indices"
 ALIASES_TABLE = "_aliases"
 TEMPLATES_TABLE = "_templates"
 SCROLLS_TABLE = "_scrolls"
+META_TABLE = "_meta"
 
 # Serialises catalog DDL across processes (pg_advisory_xact_lock key).
 CATALOG_LOCK_KEY = 0x5EA2C4  # "search"
@@ -71,6 +72,13 @@ def catalog_ddl(schema: str) -> list[str]:
             state jsonb NOT NULL,
             expires_at timestamptz NOT NULL
         )""",
+        # Version of the catalog (indices and aliases), for process caches.
+        f"""CREATE TABLE IF NOT EXISTS {s}.{quote_ident(META_TABLE)} (
+            id int PRIMARY KEY,
+            version bigint NOT NULL
+        )""",
+        f"INSERT INTO {s}.{quote_ident(META_TABLE)} VALUES (1, 0) "
+        "ON CONFLICT (id) DO NOTHING",
     ]
 
 
