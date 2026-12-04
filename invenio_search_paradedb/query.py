@@ -221,13 +221,19 @@ class QueryCompiler:
         index_name: str,
         now: datetime,
         strict: bool = True,
+        table: str | None = None,
     ) -> None:
-        """Bind the compiler to an index."""
+        """Bind the compiler to an index.
+
+        :param table: Quoted name of the index table; needed for join
+            queries (``has_child``, ``has_parent``, ``parent_id``).
+        """
         self.layout = layout
         self.params = params
         self.index_name = index_name
         self.now = now
         self.strict = strict
+        self.table = table
 
     # -- helpers -------------------------------------------------------------
 
@@ -359,6 +365,67 @@ class QueryCompiler:
         nested object.
         """
         return self.compile(body.get("query"))
+
+    # -- join queries --------------------------------------------------------
+
+    def join_field(self) -> FieldSpec | None:
+        """The index's ``join`` field, if any."""
+        return next((s for s in self.layout.fields.values() if s.type == "join"), None)
+
+    def _join_paths(self) -> tuple[str, str, str] | None:
+        """``(relation name SQL, parent id SQL, column)`` of the join field."""
+        spec = self.join_field()
+        if spec is None or self.table is None:
+            return None
+        col = f't."{spec.column}"'
+        name = (
+            f"COALESCE({col} ->> {self.bind(spec.path + '.name')}, "
+            f"{col} ->> {self.bind(spec.path)})"
+        )
+        parent = f"({col} ->> {self.bind(spec.path + '.parent')})"
+        return name, parent, col
+
+    def q_has_child(self, body: dict[str, Any]) -> Node:
+        """``has_child``: parents with matching children (join field)."""
+        paths = self._join_paths()
+        if paths is None:
+            return NONE
+        name, parent, _ = paths
+        child = self.compile(body.get("query") or {"match_all": {}}).predicate()
+        having = []
+        if body.get("min_children") is not None:
+            having.append(f"count(*) >= {int(body['min_children'])}")
+        if body.get("max_children") is not None:
+            having.append(f"count(*) <= {int(body['max_children'])}")
+        group = f" GROUP BY {parent} HAVING {' AND '.join(having)}" if having else ""
+        relation = self.bind(str(body.get("type", "")))
+        return Node(
+            sql=f"t.id IN (SELECT {parent} FROM {self.table} AS t "
+            f"WHERE {child} AND {name} = {relation}{group})"
+        )
+
+    def q_has_parent(self, body: dict[str, Any]) -> Node:
+        """``has_parent``: children whose parent matches (join field)."""
+        paths = self._join_paths()
+        if paths is None:
+            return NONE
+        name, parent, _ = paths
+        parent_query = self.compile(body.get("query") or {"match_all": {}})
+        relation = self.bind(str(body.get("parent_type", "")))
+        return Node(
+            sql=f"{parent} IN (SELECT t.id FROM {self.table} AS t "
+            f"WHERE {parent_query.predicate()} AND {name} = {relation})"
+        )
+
+    def q_parent_id(self, body: dict[str, Any]) -> Node:
+        """``parent_id``: children of a given parent."""
+        paths = self._join_paths()
+        if paths is None:
+            return NONE
+        name, parent, _ = paths
+        relation = self.bind(str(body.get("type", "")))
+        parent_id = self.bind(str(body.get("id", "")))
+        return Node(sql=f"{name} = {relation} AND {parent} = {parent_id}")
 
     # -- full-text queries -------------------------------------------------
 

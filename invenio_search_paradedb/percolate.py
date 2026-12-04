@@ -169,7 +169,7 @@ class Percolator:
                     continue
                 params = Params()
                 compiler = QueryCompiler(
-                    layout, params, target.record.name, self.now, self.strict
+                    layout, params, target.record.name, self.now, self.strict, table
                 )
                 try:
                     predicate = compiler.compile(stored_query).predicate()

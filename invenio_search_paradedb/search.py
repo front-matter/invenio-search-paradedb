@@ -212,7 +212,14 @@ class Searcher:
             if after_doc is not None and ordinal < after_doc[0]:
                 continue  # tables already scanned
             name = target.record.name
-            compiler = QueryCompiler(target.layout, params, name, now, strict)
+            compiler = QueryCompiler(
+                target.layout,
+                params,
+                name,
+                now,
+                strict,
+                table=self.catalog.table(target.record.table_name),
+            )
             try:
                 node = compiler.compile(body.get("query"))
                 extra = [compiler.compile(f) for f in target.filters]
@@ -345,7 +352,12 @@ class Searcher:
             parts.append(f"k{i} {direction} {nulls}")
         if not plan.sort:
             parts.append("_score DESC")
-        parts += ["_ord ASC", 'id COLLATE "C" ASC']
+        if [k.field for k in plan.sort] == ["_doc"]:
+            # scans page by (_ord, id) keyset
+            parts += ["_ord ASC", 'id COLLATE "C" ASC']
+        else:
+            # ties in index order, like OpenSearch
+            parts += ["_ord ASC", "seq_no ASC", 'id COLLATE "C" ASC']
         return ", ".join(parts)
 
     def _after_predicate(self, plan: _Plan, values: list[Any]) -> str:
@@ -619,6 +631,9 @@ class Searcher:
                 len(targets),
                 start,
             )
+            self._inner_hits(
+                conn, targets, body.get("query"), response["hits"]["hits"], now
+            )
             if aggs:
                 try:
                     response["aggregations"] = self._aggregate(conn, plan, aggs, now)
@@ -639,6 +654,99 @@ class Searcher:
                     now,
                 )
         return response
+
+    def _inner_hits(
+        self,
+        conn: Connection,
+        targets: list[_Target],
+        query: Any,
+        hits: list[dict[str, Any]],
+        now: datetime,
+    ) -> None:
+        """Attach ``inner_hits`` of ``has_child`` clauses to the hits."""
+        clauses = [c for c in _find_clauses(query, "has_child") if c.get("inner_hits")]
+        if not clauses or not hits:
+            return
+        by_target = {t.record.name: t for t in targets}
+        for clause in clauses:
+            options = clause["inner_hits"]
+            name = options.get("name", clause.get("type", "inner"))
+            size = int(options.get("size", 3))
+            offset = int(options.get("from", 0))
+            includes, excludes = source_params(options)
+            for index_name in {h["_index"] for h in hits}:
+                target = by_target[index_name]
+                ids = [h["_id"] for h in hits if h["_index"] == index_name]
+                children = self._children(
+                    conn, target, clause, ids, size, offset, options, now
+                )
+                for hit in hits:
+                    if hit["_index"] != index_name:
+                        continue
+                    total, rows = children.get(hit["_id"], (0, []))
+                    inner = []
+                    for row in rows:
+                        child = {"_index": index_name, "_id": row.id, "_score": None}
+                        source = filter_source(row.doc, includes, excludes)
+                        if source is not None:
+                            child["_source"] = source
+                        inner.append(child)
+                    hit.setdefault("inner_hits", {})[name] = {
+                        "hits": {
+                            "total": {"value": total, "relation": "eq"},
+                            "max_score": None,
+                            "hits": inner,
+                        }
+                    }
+
+    def _children(
+        self,
+        conn: Connection,
+        target: _Target,
+        clause: dict[str, Any],
+        parent_ids: list[str],
+        size: int,
+        offset: int,
+        options: dict[str, Any],
+        now: datetime,
+    ) -> dict[str, tuple[int, list[Any]]]:
+        """Matching children per parent: ``(total, rows of the page)``."""
+        params = Params()
+        table = self.catalog.table(target.record.table_name)
+        compiler = QueryCompiler(
+            target.layout, params, target.record.name, now, self.client.strict, table
+        )
+        paths = compiler._join_paths()
+        if paths is None:
+            return {}
+        relation, parent, _ = paths
+        predicate = compiler.compile(
+            clause.get("query") or {"match_all": {}}
+        ).predicate()
+        orders = []
+        for key in parse_sort(options.get("sort")):
+            expr, _ = self._sort_expr(target, key, params)
+            nulls = "NULLS FIRST" if key.missing == "_first" else "NULLS LAST"
+            orders.append(f"({expr}) {'DESC' if key.desc else 'ASC'} {nulls}")
+        orders += ["t.seq_no ASC", "t.id"]
+        rows = conn.execute(
+            text(
+                f"SELECT * FROM (SELECT {parent} AS parent_key, t.id, t.doc, "
+                f"row_number() OVER (PARTITION BY {parent} "
+                f"ORDER BY {', '.join(orders)}) AS rn, "
+                f"count(*) OVER (PARTITION BY {parent}) AS total "
+                f"FROM {table} AS t WHERE {predicate} "
+                f"AND {relation} = {params.bind(str(clause.get('type', '')))} "
+                f"AND {parent} = ANY({params.bind(parent_ids, 'text[]')})) AS c "
+                f"WHERE rn > {offset} AND rn <= {offset + size} ORDER BY rn"
+            ),
+            params.values,
+        ).all()
+        result: dict[str, tuple[int, list[Any]]] = {}
+        for row in rows:
+            total, page = result.setdefault(row.parent_key, (row.total, []))
+            page.append(row)
+        return result
 
     def _fetch_source(self, index: str, doc_id: str) -> dict[str, Any] | None:
         """``_source`` of a document (for percolating by index and id)."""
@@ -913,7 +1021,12 @@ class Searcher:
             for target in self.targets(conn, index):
                 params = Params()
                 compiler = QueryCompiler(
-                    target.layout, params, target.record.name, now, self.client.strict
+                    target.layout,
+                    params,
+                    target.record.name,
+                    now,
+                    self.client.strict,
+                    table=self.catalog.table(target.record.table_name),
                 )
                 try:
                     node = compiler.compile(body.get("query"))
@@ -965,3 +1078,17 @@ def _merge_source_param(current: Any, params: dict[str, Any]) -> Any:
     if includes is False:
         return False
     return {"includes": includes or [], "excludes": excludes or []}
+
+
+def _find_clauses(query: Any, name: str) -> list[dict[str, Any]]:
+    """All clauses of a query type, anywhere in a query."""
+    found: list[dict[str, Any]] = []
+    if isinstance(query, dict):
+        for key, value in query.items():
+            if key == name and isinstance(value, dict):
+                found.append(value)
+            found.extend(_find_clauses(value, name))
+    elif isinstance(query, list):
+        for item in query:
+            found.extend(_find_clauses(item, name))
+    return found
