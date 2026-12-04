@@ -8,16 +8,21 @@ Usage (from the repository root)::
     uv run python run.py all
     uv run python run.py --backend opensearch invenio-records-resources  # baseline
 
-Each module is cloned at its v14 release tag into ``integration/.src`` and its
-``tests`` directory is run with ``INVENIO_SEARCH_BACKEND=paradedb`` (or
-against OpenSearch 2 for a baseline in the same environment). Results go to
+Each module is cloned at its v14 release tag into ``integration/.src`` and
+installed in its own environment (``integration/.venvs/<module>``) with its
+``tests`` extra, resolved like the module's own CI does (test extras may pin
+other modules below their v14 versions), plus the invenio-search fork and
+this package. Its ``tests`` directory is run
+with ``INVENIO_SEARCH_BACKEND=paradedb`` (or against OpenSearch 2 for a baseline
+in the same environment). Results go to
 ``integration/results/<module>[.opensearch].xml`` and ``results/summary.md``.
 """
 
 import argparse
 import os
 import subprocess
-import sys
+import urllib.error
+import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
 from pathlib import Path
@@ -27,6 +32,11 @@ from sqlalchemy.engine import make_url
 
 HERE = Path(__file__).resolve().parent
 SRC = HERE / ".src"
+VENVS = HERE / ".venvs"
+INVENIO_SEARCH = (
+    "invenio-search[opensearch2] @ "
+    "git+https://github.com/front-matter/invenio-search@feat/search-backends"
+)
 RESULTS = HERE / "results"
 
 # InvenioRDM v14 (invenio-app-rdm 14.0.7) module versions.
@@ -76,6 +86,37 @@ def clone(module: str) -> Path:
     return target
 
 
+def environment(module: str, source: Path) -> Path:
+    """A module's own environment; returns its Python executable.
+
+    Module test suites assume only their own dependencies are installed
+    (e.g. drafts-resources' mock module clashes with rdm-records' schemas).
+    """
+    venv = VENVS / module
+    python = venv / "bin" / "python"
+    if not python.exists():
+        subprocess.run(
+            ["uv", "venv", "--quiet", "--python", "3.14", str(venv)], check=True
+        )
+        subprocess.run(
+            [
+                "uv",
+                "pip",
+                "install",
+                "--quiet",
+                "--python",
+                str(python),
+                "--editable",
+                f"{source}[tests,opensearch2]",
+                "--editable",
+                str(HERE.parent),
+                INVENIO_SEARCH,
+            ],
+            check=True,
+        )
+    return python
+
+
 def prepare_search_database() -> None:
     """Create a fresh search database with the pg_search extension."""
     url = make_url(SEARCH_URI)
@@ -90,6 +131,26 @@ def prepare_search_database() -> None:
     engine.dispose()
 
 
+OPENSEARCH = os.environ.get("OPENSEARCH_URL", "http://localhost:9200")
+
+
+def reset_opensearch() -> None:
+    """Delete all indices, data streams and templates (baseline runs)."""
+    for path in (
+        "/_data_stream/*",
+        "/*?expand_wildcards=all",
+        "/_index_template/*",
+        "/_template/*",
+        "/_component_template/*",
+    ):
+        request = urllib.request.Request(OPENSEARCH + path, method="DELETE")
+        try:
+            urllib.request.urlopen(request).read()
+        except urllib.error.HTTPError as exc:
+            if exc.code != 404:
+                raise
+
+
 def report_path(module: str, backend: str) -> Path:
     """JUnit report of a module run."""
     suffix = "" if backend == "paradedb" else f".{backend}"
@@ -99,6 +160,7 @@ def report_path(module: str, backend: str) -> Path:
 def run(module: str, extra: list[str], backend: str = "paradedb") -> dict[str, int]:
     """Run one module's tests; return counts from the JUnit report."""
     path = clone(module)
+    python = environment(module, path)
     RESULTS.mkdir(exist_ok=True)
     report = report_path(module, backend)
     env = {
@@ -109,11 +171,13 @@ def run(module: str, extra: list[str], backend: str = "paradedb") -> dict[str, i
         ),
         "INVENIO_SEARCH_BACKEND": backend,
     }
+    if backend == "opensearch":
+        reset_opensearch()
     if backend == "paradedb":
         prepare_search_database()
         env["INVENIO_SEARCH_PARADEDB_DATABASE_URI"] = SEARCH_URI
     command = [
-        sys.executable,
+        str(python),
         "-m",
         "pytest",
         "-p",
