@@ -26,15 +26,16 @@ dependencies = [
 
 [project.optional-dependencies]
 tests = [
-  "pytest>=8.3",
-  "pytest-invenio>=4.0.0,<5.0.0",
+  # pytest-invenio (pytest<9) is left out until it supports pytest 9; the
+  # tests here do not use its fixtures.
+  "pytest>=9.0.3",
 ]
 
 [dependency-groups]
 dev = [
   "black>=25.1",
   "ruff>=0.9",
-  "pytest>=8.3",
+  "pytest>=9.0.3",
 ]
 
 [project.urls]
