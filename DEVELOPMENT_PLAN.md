@@ -157,7 +157,8 @@ Target: the change is fully backward compatible and can be proposed upstream.
 - [x] Pushed to the fork's `feat/search-backends` branch. This package pins it
       with `[tool.uv.sources]`, and `uv.lock` records the commit. Run
       `uv lock --upgrade-package invenio-search` after pushing to the branch.
-- [ ] Open the upstream PR (phase 6).
+- [x] Open the upstream PR (phase 6):
+      [inveniosoftware/invenio-search#251](https://github.com/inveniosoftware/invenio-search/pull/251).
 
 In this package:
 - [x] `ParadeDBBackend` implements the interface. It builds a
@@ -343,9 +344,17 @@ Done:
   configuration.
 
 ### Phase 6: release
-- `invenio-search` backend PR upstream, or a Front Matter release until it's
-  merged.
-- `invenio-search-paradedb` 0.1.0 on PyPI.
+Decision (2026-12-04): release on PyPI only after the backend interface is in
+an upstream invenio-search release. PyPI packages can't depend on a git
+branch, so a 0.1.0 that requires `invenio-search>=3.1.3` from PyPI would
+install without the backend interface.
+
+- [x] Version 0.1.0 in the repository (`CHANGES.md`); not tagged or published.
+- [x] Upstream PR
+      [inveniosoftware/invenio-search#251](https://github.com/inveniosoftware/invenio-search/pull/251)
+      (feature + docs; the upstream suite passes on Python 3.11 and 3.14).
+- [ ] PR merged and released upstream. Then raise the dependency to that
+      release, drop `[tool.uv.sources]`, and tag and publish 0.1.0 on PyPI.
 
 ## 4. Risks and open questions
 
