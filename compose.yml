@@ -1,0 +1,25 @@
+# Local development services. Replaces the PostgreSQL + OpenSearch pair of a
+# standard InvenioRDM v14 stack with a single ParadeDB container.
+#
+#   docker compose up -d
+#   export PARADEDB_TEST_URI=postgresql+psycopg2://invenio:invenio@localhost:5432/invenio
+#   uv run pytest
+services:
+  paradedb:
+    image: ${PARADEDB_IMAGE:-paradedb/paradedb:0.27.1-pg18}
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-invenio}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-invenio}
+      POSTGRES_DB: ${POSTGRES_DB:-invenio}
+    ports:
+      - "5432:5432"
+    volumes:
+      - paradedb-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  paradedb-data:

@@ -1,0 +1,30 @@
+# invenio-search-paradedb
+
+A search backend for Invenio/InvenioRDM v14 that uses PostgreSQL with the
+[ParadeDB](https://github.com/paradedb/paradedb) `pg_search` extension (BM25)
+instead of OpenSearch.
+
+**Status:** pre-alpha. See [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md).
+
+## Development
+
+```bash
+uv sync --all-extras
+docker compose up -d
+export PARADEDB_TEST_URI=postgresql+psycopg2://invenio:invenio@localhost:5432/invenio
+uv run pytest
+uv run ruff check --fix . && uv run black .
+```
+
+## Configuration
+
+| Variable | Default | Description |
+|---|---|---|
+| `SEARCH_PARADEDB_DATABASE_URI` | `None` (uses `SQLALCHEMY_DATABASE_URI`) | Database holding search tables |
+| `SEARCH_PARADEDB_SCHEMA` | `search` | Schema for document tables |
+| `SEARCH_PARADEDB_MIN_EXTENSION_VERSION` | `0.25.0` | Minimum `pg_search` version |
+| `SEARCH_PARADEDB_STRICT_QUERIES` | `True` | Raise on unsupported query DSL |
+
+## License
+
+MIT
