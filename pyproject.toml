@@ -21,6 +21,7 @@ dependencies = [
   # used purely client-side; no OpenSearch server is required. The backend
   # interface comes from the fork pinned in [tool.uv.sources].
   "invenio-search[opensearch2]>=3.1.3,<4.0.0",
+  "luqum>=1.0.0",
   "structlog>=25.1.0",
 ]
 

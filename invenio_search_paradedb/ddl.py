@@ -15,6 +15,7 @@ PG_MAX_IDENTIFIER = 63
 INDICES_TABLE = "_indices"
 ALIASES_TABLE = "_aliases"
 TEMPLATES_TABLE = "_templates"
+SCROLLS_TABLE = "_scrolls"
 
 # Serialises catalog DDL across processes (pg_advisory_xact_lock key).
 CATALOG_LOCK_KEY = 0x5EA2C4  # "search"
@@ -64,6 +65,11 @@ def catalog_ddl(schema: str) -> list[str]:
             name text NOT NULL,
             body jsonb NOT NULL,
             PRIMARY KEY (kind, name)
+        )""",
+        f"""CREATE TABLE IF NOT EXISTS {s}.{quote_ident(SCROLLS_TABLE)} (
+            id text PRIMARY KEY,
+            state jsonb NOT NULL,
+            expires_at timestamptz NOT NULL
         )""",
     ]
 

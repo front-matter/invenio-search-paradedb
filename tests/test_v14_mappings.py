@@ -83,3 +83,76 @@ def test_create_all_in_paradedb(client: ParadeDBClient) -> None:
         )
         assert client.indices.exists(name)
     assert len(client.indices.get("v14-*")) == len(FILES)
+
+
+RDM_RECORD = Path(__file__).parent / "fixtures" / "rdm-record.json"
+
+
+@pytest.mark.paradedb
+def test_rdm_record_search(client: ParadeDBClient) -> None:
+    """Index an RDM record with the v14 mapping and run RDM-style searches."""
+    path = V14 / "invenio-rdm-records/mappings/rdmrecords/records/record-v7.0.0.json"
+    client.indices.create(index="rdmrecords-records-record-v7.0.0", body=v14_body(path))
+    client.indices.put_alias(
+        index="rdmrecords-records-record-v7.0.0", name="rdmrecords-records"
+    )
+    record = json.loads(RDM_RECORD.read_text())
+    client.index(
+        index="rdmrecords-records",
+        id=record["id"],
+        body=record,
+        version=3,
+        version_type="external_gte",
+    )
+    other = {**record, "id": "efgh-5678"}
+    other["metadata"] = {**record["metadata"], "title": "A survey of dog breeds"}
+    other["created"] = "2026-02-01T00:00:00+00:00"
+    other["stats"] = {"all_versions": {"unique_views": 99}}
+    client.index(index="rdmrecords-records", id=other["id"], body=other)
+
+    def search(query: dict, **body: object) -> list[str]:
+        response = client.search(
+            index="rdmrecords-records",
+            body={"query": query, "track_total_hits": True, **body},
+        )
+        return [h["_id"] for h in response["hits"]["hits"]]
+
+    published = {"bool": {"filter": [{"term": {"is_published": True}}]}}
+    assert search({"query_string": {"query": "cat detection"}}) == ["abcd-1234"]
+    assert search({"query_string": {"query": "CERN"}}) == ["abcd-1234", "efgh-5678"]
+    assert search({"query_string": {"query": "doe AND breeds"}}) == ["efgh-5678"]
+    assert search({"query_string": {"query": "metadata.subjects.subject:learning"}})
+    assert search(
+        {"query_string": {"query": 'metadata.creators.person_or_org.name:"Doe, Jane"'}}
+    )
+    assert search({"query_string": {"query": "pids.doi.identifier:10.1234\\/abcd"}})
+    assert search(
+        {
+            "bool": {
+                "must": [{"match_all": {}}],
+                "filter": [
+                    {"terms": {"metadata.resource_type.id": ["publication-article"]}},
+                    {"term": {"access.record": "public"}},
+                    {"term": {"versions.is_latest": True}},
+                    {"term": {"parent.communities.ids": "comm-1"}},
+                    {
+                        "range": {
+                            "metadata.publication_date_range": {
+                                "gte": "2025",
+                                "lte": "2025",
+                            }
+                        }
+                    },
+                ],
+            }
+        }
+    ) == ["abcd-1234", "efgh-5678"]
+    # RDM sort options: newest, mostviewed
+    assert search(published, sort=[{"created": "desc"}]) == ["efgh-5678", "abcd-1234"]
+    assert search(published, sort=[{"stats.all_versions.unique_views": "desc"}]) == [
+        "efgh-5678",
+        "abcd-1234",
+    ]
+    got = client.get(index="rdmrecords-records", id="abcd-1234")
+    assert got["_version"] == 3
+    assert got["_source"]["metadata"]["title"] == "Deep learning for cat detection"

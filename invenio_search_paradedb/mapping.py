@@ -26,7 +26,7 @@ import math
 import re
 from collections.abc import Iterator
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -159,16 +159,29 @@ class IndexLayout:
         :returns: ``(projections, new_mappings)``: projection values per
             column, and the mappings of new fields added through dynamic
             mapping, as a ``properties`` tree. Apply the latter with
-            ``put_mapping`` semantics before storing the document.
+            ``put_mapping`` semantics, and project the document again with the
+            resulting layout, before storing it.
+
+        The layout itself is not modified: new fields only become part of it
+        once their mapping is stored.
+
         :raises MapperParsingError: for values that cannot be indexed, or new
             fields under ``dynamic: strict``.
         """
         out: dict[str, dict[str, list[Any]]] = {}
         new: dict[str, Any] = {}
         copies: list[tuple[str, Any]] = []
-        self._project_object(doc, self.root, out, new, copies)
+        # Dynamic fields are built on a scratch copy of the field registry.
+        scratch = replace(
+            self,
+            fields=dict(self.fields),
+            columns=dict(self.columns),
+            warnings=list(self.warnings),
+        )
+        local: dict[tuple[int, str], _Child] = {}
+        scratch._project_object(doc, self.root, out, new, copies, local)
         for target, value in copies:
-            spec = self.fields.get(target)
+            spec = scratch.fields.get(target)
             if spec is None:
                 raise MapperParsingError(f"copy_to target [{target}] is not mapped")
             self._emit(spec, value, out)
@@ -185,14 +198,16 @@ class IndexLayout:
         out: dict[str, dict[str, list[Any]]],
         new: dict[str, Any],
         copies: list[tuple[str, Any]],
+        local: dict[tuple[int, str], _Child],
     ) -> None:
         for key, value in obj.items():
             path = f"{node.path}.{key}" if node.path else key
-            child = node.children.get(key)
+            child = node.children.get(key) or local.get((id(node), key))
             if child is None:
                 child = self._dynamic(node, key, path, value, new)
                 if child is None:
                     continue
+                local[(id(node), key)] = child
             if not child.enabled:
                 continue
             for item in _iter_values(value):
@@ -204,7 +219,7 @@ class IndexLayout:
                         self._emit(child.specs[0], leaf, out)
                 elif isinstance(item, dict):
                     if child.node is not None:
-                        self._project_object(item, child.node, out, new, copies)
+                        self._project_object(item, child.node, out, new, copies, local)
                     elif child.specs and child.specs[0].kind is Kind.RANGE:
                         for spec in child.specs:
                             self._emit(spec, item, out)
@@ -285,9 +300,7 @@ class IndexLayout:
         for part in path.split(".")[:-1]:
             target = target.setdefault(part, {}).setdefault("properties", {})
         target[key] = deepcopy(definition)
-        child = _build_child(self, key, path, definition, node)
-        node.children[key] = child
-        return child
+        return _build_child(self, key, path, definition, node)
 
     def _dynamic_definition(
         self, key: str, path: str, sample: Any

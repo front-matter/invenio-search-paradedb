@@ -1,0 +1,147 @@
+{
+  "id": "abcd-1234",
+  "pid": {
+    "pk": 1,
+    "pid_type": "recid",
+    "status": "R",
+    "obj_type": "rec"
+  },
+  "created": "2026-01-02T10:00:00+00:00",
+  "updated": "2026-01-03T10:00:00+00:00",
+  "is_published": true,
+  "is_deleted": false,
+  "deletion_status": "P",
+  "versions": {
+    "is_latest": true,
+    "is_latest_draft": true,
+    "index": 1
+  },
+  "access": {
+    "record": "public",
+    "files": "public",
+    "embargo": {
+      "active": false
+    }
+  },
+  "files": {
+    "enabled": true,
+    "count": 1,
+    "totalbytes": 1024,
+    "mimetypes": [
+      "application/pdf"
+    ],
+    "types": [
+      "pdf"
+    ],
+    "entries": [
+      {
+        "key": "paper.pdf",
+        "size": 1024,
+        "mimetype": "application/pdf",
+        "ext": "pdf"
+      }
+    ]
+  },
+  "parent": {
+    "id": "parent-1",
+    "communities": {
+      "ids": [
+        "comm-1"
+      ],
+      "default": "comm-1"
+    },
+    "access": {
+      "owned_by": {
+        "user": "1"
+      }
+    }
+  },
+  "pids": {
+    "doi": {
+      "identifier": "10.1234/abcd",
+      "provider": "datacite",
+      "client": "datacite"
+    }
+  },
+  "metadata": {
+    "title": "Deep learning for cat detection",
+    "description": "<p>We train <b>neural networks</b> to find cats.</p>",
+    "publication_date": "2025-06",
+    "publication_date_range": {
+      "gte": "2025-06-01",
+      "lte": "2025-06-30"
+    },
+    "resource_type": {
+      "id": "publication-article",
+      "title": {
+        "en": "Journal article"
+      },
+      "props": {
+        "type": "publication",
+        "subtype": "publication-article"
+      }
+    },
+    "creators": [
+      {
+        "person_or_org": {
+          "type": "personal",
+          "name": "Doe, Jane",
+          "family_name": "Doe",
+          "given_name": "Jane",
+          "identifiers": [
+            {
+              "scheme": "orcid",
+              "identifier": "0000-0001-2345-6789"
+            }
+          ]
+        },
+        "affiliations": [
+          {
+            "id": "01ggx4157",
+            "name": "CERN"
+          }
+        ]
+      }
+    ],
+    "subjects": [
+      {
+        "subject": "Machine learning",
+        "id": "ml",
+        "scheme": "custom"
+      }
+    ],
+    "languages": [
+      {
+        "id": "eng",
+        "title": {
+          "en": "English"
+        }
+      }
+    ],
+    "rights": [
+      {
+        "id": "cc-by-4.0",
+        "title": {
+          "en": "Creative Commons Attribution 4.0"
+        }
+      }
+    ],
+    "publisher": "Zenodo"
+  },
+  "stats": {
+    "this_version": {
+      "views": 10,
+      "unique_views": 8,
+      "downloads": 3,
+      "unique_downloads": 2,
+      "data_volume": 3072.0
+    },
+    "all_versions": {
+      "views": 12,
+      "unique_views": 9,
+      "downloads": 4,
+      "unique_downloads": 3,
+      "data_volume": 4096.0
+    }
+  }
+}

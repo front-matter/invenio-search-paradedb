@@ -360,3 +360,50 @@ def test_invenio_index_cli(paradedb_engine, schema: str) -> None:
     finally:
         with app.app_context():
             state.client.engine.dispose()
+
+
+def test_records_search_v2(paradedb_engine, schema: str) -> None:
+    """invenio-search's RecordsSearchV2 runs through the facade unchanged."""
+    from invenio_search.api import RecordsSearchV2
+
+    app = Flask("testapp")
+    app.config.update(
+        TESTING=True,
+        SEARCH_BACKEND="paradedb",
+        SEARCH_INDEX_PREFIX="test-",
+        SEARCH_PARADEDB_DATABASE_URI=paradedb_engine.url.render_as_string(
+            hide_password=False
+        ),
+        SEARCH_PARADEDB_SCHEMA=schema,
+    )
+    InvenioSearchParadeDB(app)
+    InvenioSearch(
+        app, entry_point_group_mappings=None, entry_point_group_templates=None
+    )
+    state = app.extensions["invenio-search"]
+    state.register_mappings("records", "mock_module.mappings")
+    with app.app_context():
+        try:
+            list(state.create())
+            client = state.client
+            client.index(
+                index="test-records",
+                id="1",
+                body={"id": "1", "title": "Hello world", "created": "2026-01-01"},
+                version=1,
+                version_type="external_gte",
+            )
+            search = (
+                RecordsSearchV2(index="records")
+                .query("query_string", query="hello")
+                .sort("-created")
+                .extra(track_total_hits=True)
+                .params(version=True)
+            )
+            response = search.execute()
+            assert response.hits.total.value == 1
+            assert response.hits[0].meta.version == 1
+            assert response.hits[0].title == "Hello world"
+            assert RecordsSearchV2(index="records").filter("term", id="2").count() == 0
+        finally:
+            state.client.engine.dispose()

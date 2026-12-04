@@ -1,0 +1,861 @@
+"""Search APIs: ``search``, ``count``, ``scroll`` and ``delete_by_query``.
+
+A search over several indices (an alias or a wildcard) compiles the query
+once per index table, because field-to-column mappings differ, and combines
+the per-table ``SELECT``s with ``UNION ALL``. A single-table search keeps the
+plain ``SELECT … ORDER BY … LIMIT`` that ParadeDB can execute as a top-K scan.
+"""
+
+import json
+import re
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from fnmatch import fnmatchcase
+from typing import TYPE_CHECKING, Any
+
+import structlog
+from sqlalchemy import text
+from sqlalchemy.engine import Connection
+
+from .catalog import IndexRecord, split_names
+from .ddl import SCROLLS_TABLE
+from .exceptions import MapperParsingError, UnsupportedQueryError
+from .mapping import IndexLayout, Kind
+from .query import ALL, Node, Params, QueryCompiler, combine
+from .responses import search_error
+from .source import filter_source, source_params
+
+if TYPE_CHECKING:
+    from .client import ParadeDBClient
+
+log = structlog.get_logger().bind(service="invenio-search-paradedb")
+
+MAX_RESULT_WINDOW = 10000
+DEFAULT_TRACK_TOTAL_HITS = 10000
+
+# Body keys that are accepted but have no effect.
+_IGNORED_KEYS = {
+    "highlight",
+    "explain",
+    "stored_fields",
+    "docvalue_fields",
+    "fields",
+    "timeout",
+    "terminate_after",
+    "profile",
+    "track_scores",
+    "indices_boost",
+    "stats",
+}
+_UNSUPPORTED_KEYS = {"collapse", "suggest", "rescore", "script_fields", "pit"}
+_SORT_SQL_TYPES = {
+    Kind.KEYWORD: "text",
+    Kind.NUMBER: "numeric",
+    Kind.DATE: "timestamptz",
+    Kind.BOOLEAN: "integer",
+}
+
+
+def parse_duration(value: str) -> timedelta:
+    """Parse ``5m``, ``30s``, ``1h``, ``2d`` or ``1000ms``."""
+    m = re.fullmatch(r"(\d+)(ms|s|m|h|d)", str(value).strip())
+    if not m:
+        raise search_error(
+            400, "illegal_argument_exception", f"failed to parse [{value}]"
+        )
+    amount, unit = int(m[1]), m[2]
+    return {
+        "ms": timedelta(milliseconds=amount),
+        "s": timedelta(seconds=amount),
+        "m": timedelta(minutes=amount),
+        "h": timedelta(hours=amount),
+        "d": timedelta(days=amount),
+    }[unit]
+
+
+@dataclass
+class SortKey:
+    """One ``sort`` criterion."""
+
+    field: str
+    order: str = "asc"
+    missing: Any = "_last"
+    mode: str | None = None
+    unmapped_type: str | None = None
+
+    @property
+    def desc(self) -> bool:
+        """Descending order."""
+        return self.order == "desc"
+
+
+def parse_sort(sort: Any) -> list[SortKey]:
+    """Normalise ``sort`` (string, list, ``field:order`` query parameter)."""
+    if sort is None:
+        return []
+    items = sort if isinstance(sort, list) else [sort]
+    keys: list[SortKey] = []
+    for item in items:
+        if isinstance(item, str):
+            for part in item.split(","):
+                name, _, order = part.strip().partition(":")
+                default = "desc" if name == "_score" else "asc"
+                keys.append(SortKey(name, (order or default).lower()))
+        elif isinstance(item, dict):
+            ((name, opts),) = item.items()
+            if isinstance(opts, str):
+                opts = {"order": opts}
+            default = "desc" if name == "_score" else "asc"
+            keys.append(
+                SortKey(
+                    name,
+                    str(opts.get("order", default)).lower(),
+                    opts.get("missing", "_last"),
+                    opts.get("mode"),
+                    opts.get("unmapped_type"),
+                )
+            )
+    return keys
+
+
+@dataclass
+class _Target:
+    record: IndexRecord
+    layout: IndexLayout
+    filters: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
+class _Plan:
+    """A compiled search: per-table SQL plus ordering."""
+
+    selects: list[str]
+    counts: list[str]
+    params: Params
+    sort: list[SortKey]
+    sort_types: list[str]
+    score_sorted: bool
+
+
+class Searcher:
+    """Run searches against ParadeDB-backed indices."""
+
+    def __init__(self, client: ParadeDBClient) -> None:
+        """Bind to the parent client."""
+        self.client = client
+        self.catalog = client.catalog
+
+    # -- targets -------------------------------------------------------------
+
+    def targets(self, conn: Connection, expression: Any) -> list[_Target]:
+        """Concrete indices for an index expression, with alias filters."""
+        indices = self.catalog.indices(conn)
+        aliases = self.catalog.aliases(conn)
+        result: dict[str, _Target] = {}
+        unfiltered: set[str] = set()
+        for token in split_names(expression):
+            direct = self.catalog.resolve(conn, token)
+            members = [
+                a
+                for a in aliases
+                if a.alias == token or (("*" in token) and fnmatchcase(a.alias, token))
+            ]
+            via_alias = {a.index_name for a in members}
+            for name in direct:
+                if name not in result:
+                    record = indices[name]
+                    result[name] = _Target(record, self.catalog.layout(record))
+                if name not in via_alias:
+                    unfiltered.add(name)
+            for a in members:
+                if a.filter is None:
+                    unfiltered.add(a.index_name)
+                elif a.index_name in result:
+                    result[a.index_name].filters.append(a.filter)
+        for name in unfiltered:
+            result[name].filters = []
+        return list(result.values())
+
+    # -- compilation -------------------------------------------------------
+
+    def _compile(
+        self,
+        targets: list[_Target],
+        body: dict[str, Any],
+        sort: list[SortKey],
+        now: datetime,
+        strict: bool,
+        after_doc: tuple[int, str] | None = None,
+    ) -> _Plan:
+        """Compile the query for each target table.
+
+        :param after_doc: ``(ordinal, id)`` to continue a ``_doc``-sorted
+            scan after; pushed into each table's ``WHERE``.
+        """
+        params = Params()
+        compiled: list[tuple[int, _Target, str, list[tuple[str, str | None]]]] = []
+        sort_types: list[str | None] = [None] * len(sort)
+        for ordinal, target in enumerate(targets):
+            if after_doc is not None and ordinal < after_doc[0]:
+                continue  # tables already scanned
+            name = target.record.name
+            compiler = QueryCompiler(target.layout, params, name, now, strict)
+            try:
+                node = compiler.compile(body.get("query"))
+                extra = [compiler.compile(f) for f in target.filters]
+                if body.get("post_filter"):
+                    extra.append(compiler.compile(body["post_filter"]))
+            except (UnsupportedQueryError, MapperParsingError) as exc:
+                raise search_error(
+                    400, "query_shard_exception", str(exc), index=name
+                ) from exc
+            if extra:
+                node = combine([node], extra, [], [], 0)
+            if node.pdb is None:
+                node = Node(pdb=ALL.pdb, sql=node.sql)
+            keys = [self._sort_expr(target, key, params) for key in sort]
+            for i, (_, sql_type) in enumerate(keys):
+                if sql_type is None:
+                    continue
+                if sort_types[i] not in (None, sql_type):
+                    raise search_error(
+                        400,
+                        "illegal_argument_exception",
+                        f"field [{sort[i].field}] has different types in the "
+                        "searched indices",
+                    )
+                sort_types[i] = sql_type
+            where = node.predicate()
+            if after_doc is not None and ordinal == after_doc[0]:
+                where += f' AND t.id COLLATE "C" > {params.bind(after_doc[1])}'
+            compiled.append((ordinal, target, where, keys))
+
+        # keys unmapped in every index still need a type for UNION
+        resolved = [t or "text" for t in sort_types]
+        selects, counts = [], []
+        for ordinal, target, where, keys in compiled:
+            table = f"{self.catalog.table(target.record.table_name)} AS t"
+            columns = [
+                f"{ordinal} AS _ord",
+                f"{params.bind(target.record.name, 'text')} AS _index",
+                "t.id",
+                "t.version",
+                "t.seq_no",
+                "t.doc",
+                "paradedb.score(t.id) AS _score",
+            ]
+            columns += [
+                f"({expr})::{resolved[i]} AS k{i}" for i, (expr, _) in enumerate(keys)
+            ]
+            selects.append(f"SELECT {', '.join(columns)} FROM {table} WHERE {where}")
+            counts.append(f"FROM {table} WHERE {where}")
+        score_sorted = not sort or sort[0].field == "_score"
+        return _Plan(selects, counts, params, sort, resolved, score_sorted)
+
+    def _sort_expr(
+        self, target: _Target, key: SortKey, params: Params
+    ) -> tuple[str, str | None]:
+        """SQL expression (and its type) for a sort key in one table."""
+        if key.field == "_score":
+            return "paradedb.score(t.id)", "real"
+        if key.field == "_doc":
+            return "0", "integer"  # index order: ties are broken by _ord, id
+        if key.field == "_id":
+            return 't.id COLLATE "C"', "text"
+        if key.field == "_index":
+            return params.bind(target.record.name), "text"
+        spec = target.layout.fields.get(key.field)
+        if spec is None or spec.kind is Kind.IGNORED:
+            if key.unmapped_type is None:
+                raise search_error(
+                    400,
+                    "query_shard_exception",
+                    f"No mapping found for [{key.field}] in order to sort on",
+                    index=target.record.name,
+                )
+            return "NULL", None
+        if spec.kind is Kind.TEXT:
+            raise search_error(
+                400,
+                "illegal_argument_exception",
+                f"Text fields are not optimised for operations that require "
+                f"per-document field data like aggregations and sorting, so these "
+                f"operations are disabled by default. Please use a keyword field "
+                f"instead. Alternatively, set fielddata=true on [{key.field}]",
+            )
+        if spec.kind is Kind.RANGE:
+            return "NULL", None
+        sql_type = _SORT_SQL_TYPES[spec.kind]
+        cast = {
+            "text": "(x #>> '{}') COLLATE \"C\"",
+            "numeric": "(x #>> '{}')::numeric",
+            "timestamptz": "(x #>> '{}')::timestamptz",
+            "integer": "(x #>> '{}')::boolean::int",
+        }[sql_type]
+        mode = key.mode or ("max" if key.desc else "min")
+        agg = {"min": "min", "max": "max", "sum": "sum", "avg": "avg", "median": "avg"}
+        if mode not in agg:
+            raise search_error(
+                400, "illegal_argument_exception", f"unknown sort mode [{mode}]"
+            )
+        if sql_type != "numeric" and mode not in ("min", "max"):
+            mode = "max" if key.desc else "min"
+        path = params.bind(spec.path)
+        value = f't."{spec.column}" -> {path}'
+        expr = (
+            f"(SELECT {agg[mode]}({cast}) FROM jsonb_array_elements("
+            f"CASE jsonb_typeof({value}) WHEN 'array' THEN {value} "
+            f"ELSE jsonb_build_array({value}) END) AS v(x))"
+        )
+        if key.missing not in ("_last", "_first", None):
+            expr = f"COALESCE({expr}, {params.bind(str(key.missing), sql_type)})"
+        return expr, sql_type
+
+    @staticmethod
+    def _order_by(plan: _Plan) -> str:
+        parts = []
+        for i, key in enumerate(plan.sort):
+            if key.field == "_doc":
+                continue
+            direction = "DESC" if key.desc else "ASC"
+            nulls = "NULLS FIRST" if key.missing == "_first" else "NULLS LAST"
+            parts.append(f"k{i} {direction} {nulls}")
+        if not plan.sort:
+            parts.append("_score DESC")
+        parts += ["_ord ASC", 'id COLLATE "C" ASC']
+        return ", ".join(parts)
+
+    def _after_predicate(self, plan: _Plan, values: list[Any]) -> str:
+        """``search_after``: rows strictly after ``values`` in sort order."""
+        keys = [(i, k) for i, k in enumerate(plan.sort) if k.field != "_doc"]
+        columns: list[tuple[str, bool, bool, str]] = [
+            (f"k{i}", k.desc, k.missing == "_first", plan.sort_types[i])
+            for i, k in keys
+        ]
+        if any(k.field == "_doc" for k in plan.sort) or len(values) > len(columns):
+            columns += [
+                ("_ord", False, False, "integer"),
+                ('id COLLATE "C"', False, False, "text"),
+            ]
+        if len(values) > len(columns):
+            raise search_error(
+                400,
+                "illegal_argument_exception",
+                "search_after has more values than sort fields",
+            )
+        clauses = []
+        equal: list[str] = []
+        for (column, desc, nulls_first, sql_type), value in zip(
+            columns, values, strict=False
+        ):
+            v = self._sort_value_sql(plan.params, value, sql_type)
+            if value is None:
+                after = f"{column} IS NOT NULL" if nulls_first else "FALSE"
+            else:
+                op = "<" if desc else ">"
+                after = f"{column} {op} {v}"
+                if not nulls_first:
+                    after = f"({after} OR {column} IS NULL)"
+            clauses.append("(" + " AND ".join([*equal, after]) + ")")
+            equal.append(f"{column} IS NOT DISTINCT FROM {v}")
+        return " OR ".join(clauses) or "TRUE"
+
+    @staticmethod
+    def _sort_value_sql(params: Params, value: Any, sql_type: str) -> str:
+        if value is None:
+            return f"NULL::{sql_type}"
+        if sql_type == "timestamptz" and isinstance(value, (int, float)):
+            return (
+                f"to_timestamp({params.bind(float(value) / 1000, 'double precision')})"
+            )
+        return params.bind(
+            str(value) if not isinstance(value, bool) else int(value), sql_type
+        )
+
+    # -- execution -----------------------------------------------------------
+
+    def run(
+        self,
+        conn: Connection,
+        targets: list[_Target],
+        body: dict[str, Any],
+        size: int,
+        offset: int,
+        search_after: list[Any] | None,
+        strict: bool,
+        count: bool | int,
+        min_score: float | None,
+        now: datetime,
+    ) -> tuple[list[Any], int | None, _Plan]:
+        """Execute a compiled search; return rows, total and the plan."""
+        sort = parse_sort(body.get("sort"))
+        after_doc = None
+        if search_after is not None and [k.field for k in sort] == ["_doc"]:
+            # scan order: push the keyset into the tables, no wrapper needed
+            if len(search_after) != 2:
+                raise search_error(
+                    400, "illegal_argument_exception", "invalid search_after for _doc"
+                )
+            after_doc = (int(search_after[0]), str(search_after[1]))
+            search_after = None
+        plan = self._compile(targets, body, sort, now, strict, after_doc)
+        if not plan.selects:
+            return [], 0 if count else None, plan
+        union = " UNION ALL ".join(f"({s})" for s in plan.selects)
+        conditions = []
+        if min_score is not None:
+            conditions.append(f"_score >= {plan.params.bind(float(min_score))}")
+        if search_after is not None:
+            conditions.append(self._after_predicate(plan, search_after))
+        if len(plan.selects) == 1 and not conditions:
+            source = plan.selects[0]
+        else:
+            # MATERIALIZED keeps PostgreSQL from folding the outer conditions
+            # into the scans, which ParadeDB's score() does not support.
+            where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+            source = f"WITH r AS MATERIALIZED ({union}) SELECT * FROM r{where}"
+        sql = (
+            f"{source} ORDER BY {self._order_by(plan)} "
+            f"LIMIT {plan.params.bind(size)} OFFSET {plan.params.bind(offset)}"
+        )
+        rows = conn.execute(text(sql), plan.params.values).all() if size > 0 else []
+        total = None
+        if count is not False:
+            # count(*) stops early when only a capped total is wanted
+            columns = "paradedb.score(t.id) AS _score" if min_score is not None else "1"
+            count_union = " UNION ALL ".join(
+                f"(SELECT {columns} {c})" for c in plan.counts
+            )
+            score_filter = (
+                f" WHERE _score >= {plan.params.bind(float(min_score))}"
+                if min_score is not None
+                else ""
+            )
+            cap = ""
+            if count is not True:
+                cap = f" LIMIT {plan.params.bind(int(count) + 1)}"
+            total = conn.execute(
+                text(
+                    "SELECT count(*) FROM (SELECT 1 FROM "
+                    f"({count_union}) AS c{score_filter}{cap}) AS n"
+                ),
+                plan.params.values,
+            ).scalar_one()
+        return rows, total, plan
+
+    @staticmethod
+    def _hit(
+        row: Any, plan: _Plan, includes: Any, excludes: Any, version: bool, seq_no: bool
+    ) -> dict[str, Any]:
+        hit: dict[str, Any] = {
+            "_index": row._index,
+            "_id": row.id,
+            "_score": float(row._score) if plan.score_sorted else None,
+        }
+        if version:
+            hit["_version"] = row.version
+        if seq_no:
+            hit["_seq_no"] = row.seq_no
+            hit["_primary_term"] = 1
+        source = filter_source(row.doc, includes, excludes)
+        if source is not None:
+            hit["_source"] = source
+        if plan.sort:
+            values = []
+            for i, key in enumerate(plan.sort):
+                if key.field == "_doc":
+                    values.append(row._ord)
+                    continue
+                value = getattr(row, f"k{i}")
+                if isinstance(value, datetime):
+                    value = int(value.timestamp() * 1000)
+                elif isinstance(value, Decimal):
+                    value = (
+                        int(value)
+                        if value == value.to_integral_value()
+                        else float(value)
+                    )
+                elif key.field == "_score" and value is not None:
+                    value = float(value)
+                values.append(value)
+            if any(k.field == "_doc" for k in plan.sort):
+                values.append(row.id)
+            hit["sort"] = values
+        return hit
+
+    def search(
+        self, index: Any, body: dict[str, Any] | None, params: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Search: the ``search`` API without scroll handling."""
+        start = time.monotonic()
+        body = dict(body or {})
+        if params.get("q"):
+            body["query"] = {
+                "query_string": {
+                    "query": params["q"],
+                    "default_operator": params.get("default_operator", "or"),
+                    **({"default_field": params["df"]} if params.get("df") else {}),
+                }
+            }
+        for key in (
+            "size",
+            "from",
+            "sort",
+            "track_total_hits",
+            "version",
+            "seq_no_primary_term",
+            "search_after",
+            "min_score",
+        ):
+            if params.get(key) is not None:
+                body[key] = params[key]
+        if params.get("from_") is not None:
+            body["from"] = params["from_"]
+        if any(
+            k in params for k in ("_source", "_source_includes", "_source_excludes")
+        ):
+            body["_source"] = _merge_source_param(body.get("_source"), params)
+
+        strict = self.client.strict
+        for key in list(body):
+            if key in _UNSUPPORTED_KEYS:
+                if strict:
+                    raise search_error(
+                        400,
+                        "parsing_exception",
+                        f"[{key}] is not supported by ParadeDB",
+                    )
+                body.pop(key)
+            elif key in ("aggs", "aggregations") and body[key]:
+                if strict:
+                    raise search_error(
+                        400,
+                        "parsing_exception",
+                        "aggregations are not supported yet (phase 4)",
+                    )
+                body.pop(key)
+
+        size = int(body.get("size", 10))
+        offset = int(body.get("from", 0))
+        if size < 0 or offset < 0:
+            raise search_error(
+                400, "illegal_argument_exception", "[from] and [size] must be positive"
+            )
+        if params.get("scroll") is None and offset + size > MAX_RESULT_WINDOW:
+            raise search_error(
+                400,
+                "illegal_argument_exception",
+                f"Result window is too large, from + size must be less than or equal "
+                f"to: [{MAX_RESULT_WINDOW}] but was [{offset + size}]",
+            )
+        track = body.get("track_total_hits", DEFAULT_TRACK_TOTAL_HITS)
+        includes, excludes = source_params(body)
+        now = datetime.now(UTC)
+        with self.catalog.begin() as conn:
+            conn.execute(text("SET LOCAL paradedb.planner_warnings = off"))
+            targets = self.targets(conn, index)
+            rows, total, plan = self.run(
+                conn,
+                targets,
+                body,
+                size,
+                offset,
+                body.get("search_after"),
+                strict,
+                track if isinstance(track, bool) else int(track),
+                body.get("min_score"),
+                now,
+            )
+            response = self._response(
+                rows,
+                total,
+                plan,
+                track,
+                includes,
+                excludes,
+                bool(body.get("version")),
+                bool(body.get("seq_no_primary_term")),
+                len(targets),
+                start,
+            )
+            if params.get("scroll") is not None:
+                response["_scroll_id"] = self._open_scroll(
+                    conn,
+                    [t.record.name for t in targets],
+                    body,
+                    size,
+                    rows,
+                    plan,
+                    params["scroll"],
+                    total,
+                    now,
+                )
+        return response
+
+    def _response(
+        self,
+        rows: list[Any],
+        total: int | None,
+        plan: _Plan,
+        track: Any,
+        includes: Any,
+        excludes: Any,
+        version: bool,
+        seq_no: bool,
+        shards: int,
+        start: float,
+    ) -> dict[str, Any]:
+        hits = [self._hit(r, plan, includes, excludes, version, seq_no) for r in rows]
+        scores = [h["_score"] for h in hits if h["_score"] is not None]
+        hits_body: dict[str, Any] = {}
+        if total is not None:
+            limit = None if track is True else int(track)
+            if limit is not None and total > limit:
+                hits_body["total"] = {"value": limit, "relation": "gte"}
+            else:
+                hits_body["total"] = {"value": total, "relation": "eq"}
+        hits_body["max_score"] = max(scores) if scores else None
+        hits_body["hits"] = hits
+        shard_count = max(shards, 1)
+        return {
+            "took": int((time.monotonic() - start) * 1000),
+            "timed_out": False,
+            "_shards": {
+                "total": shard_count,
+                "successful": shard_count,
+                "skipped": 0,
+                "failed": 0,
+            },
+            "hits": hits_body,
+        }
+
+    # -- scroll ------------------------------------------------------------
+
+    def _scrolls_table(self) -> str:
+        return self.catalog.table(SCROLLS_TABLE)
+
+    def _open_scroll(
+        self,
+        conn: Connection,
+        indices: list[str],
+        body: dict[str, Any],
+        size: int,
+        rows: list[Any],
+        plan: _Plan,
+        keep_alive: str,
+        total: int | None,
+        now: datetime,
+    ) -> str:
+        table = self._scrolls_table()
+        conn.execute(text(f"DELETE FROM {table} WHERE expires_at < now()"))
+        scroll_id = base64_id()
+        state = {
+            "indices": indices,
+            "body": {
+                k: v for k, v in body.items() if k not in ("from", "search_after")
+            },
+            "size": size,
+            "offset": int(body.get("from", 0)) + len(rows),
+            "after": (
+                self._hit(rows[-1], plan, False, None, False, False).get("sort")
+                if rows and plan.sort
+                else None
+            ),
+            "total": total,
+            "now": now.isoformat(),
+        }
+        conn.execute(
+            text(
+                f"INSERT INTO {table} (id, state, expires_at) "
+                "VALUES (:id, CAST(:s AS jsonb), :e)"
+            ),
+            {
+                "id": scroll_id,
+                "s": json.dumps(state),
+                "e": now + parse_duration(keep_alive),
+            },
+        )
+        return scroll_id
+
+    def scroll(self, scroll_id: str, keep_alive: str | None) -> dict[str, Any]:
+        """Next page of a scroll."""
+        start = time.monotonic()
+        with self.catalog.begin() as conn:
+            conn.execute(text("SET LOCAL paradedb.planner_warnings = off"))
+            table = self._scrolls_table()
+            row = conn.execute(
+                text(
+                    f"SELECT state FROM {table} "
+                    "WHERE id = :id AND expires_at >= now() FOR UPDATE"
+                ),
+                {"id": scroll_id},
+            ).one_or_none()
+            if row is None:
+                raise search_error(
+                    404,
+                    "search_context_missing_exception",
+                    f"No search context found for id [{scroll_id}]",
+                )
+            state = row.state
+            body = state["body"]
+            indices = self.catalog.indices(conn)
+            targets = [
+                _Target(indices[n], self.catalog.layout(indices[n]))
+                for n in state["indices"]
+                if n in indices
+            ]
+            keyset = state["after"] is not None and any(
+                k.field == "_doc" for k in parse_sort(body.get("sort"))
+            )
+            rows, _, plan = self.run(
+                conn,
+                targets,
+                body,
+                state["size"],
+                0 if keyset else state["offset"],
+                state["after"] if keyset else None,
+                self.client.strict,
+                False,
+                body.get("min_score"),
+                datetime.fromisoformat(state["now"]),
+            )
+            includes, excludes = source_params(body)
+            response = self._response(
+                rows,
+                state["total"],
+                plan,
+                True,
+                includes,
+                excludes,
+                bool(body.get("version")),
+                bool(body.get("seq_no_primary_term")),
+                len(targets),
+                start,
+            )
+            if rows:
+                state["offset"] += len(rows)
+                if plan.sort:
+                    state["after"] = response["hits"]["hits"][-1].get("sort")
+            conn.execute(
+                text(
+                    f"UPDATE {table} SET state = CAST(:s AS jsonb), "
+                    "expires_at = CASE WHEN :ttl IS NULL THEN expires_at "
+                    "ELSE now() + CAST(:ttl AS interval) END WHERE id = :id"
+                ),
+                {
+                    "s": json.dumps(state),
+                    "ttl": (
+                        f"{parse_duration(keep_alive).total_seconds()} seconds"
+                        if keep_alive
+                        else None
+                    ),
+                    "id": scroll_id,
+                },
+            )
+        response["_scroll_id"] = scroll_id
+        return response
+
+    def clear_scroll(self, scroll_ids: list[str] | None) -> dict[str, Any]:
+        """Free scroll contexts (``None`` or ``_all`` frees all)."""
+        with self.catalog.begin() as conn:
+            table = self._scrolls_table()
+            if not scroll_ids or "_all" in scroll_ids:
+                result = conn.execute(text(f"DELETE FROM {table}"))
+            else:
+                result = conn.execute(
+                    text(f"DELETE FROM {table} WHERE id = ANY(:ids)"),
+                    {"ids": scroll_ids},
+                )
+        return {"succeeded": True, "num_freed": result.rowcount}
+
+    # -- count / delete_by_query ---------------------------------------------
+
+    def count(
+        self, index: Any, body: dict[str, Any] | None, params: dict[str, Any]
+    ) -> int:
+        """Number of matching documents."""
+        body = {"query": (body or {}).get("query")}
+        if params.get("q"):
+            body["query"] = {"query_string": {"query": params["q"]}}
+        with self.catalog.begin() as conn:
+            conn.execute(text("SET LOCAL paradedb.planner_warnings = off"))
+            targets = self.targets(conn, index)
+            _, total, _ = self.run(
+                conn,
+                targets,
+                body,
+                0,
+                0,
+                None,
+                self.client.strict,
+                True,
+                (body or {}).get("min_score"),
+                datetime.now(UTC),
+            )
+        return total or 0
+
+    def delete_by_query(self, index: Any, body: dict[str, Any]) -> dict[str, Any]:
+        """Delete all matching documents."""
+        start = time.monotonic()
+        deleted = 0
+        now = datetime.now(UTC)
+        with self.catalog.begin() as conn:
+            conn.execute(text("SET LOCAL paradedb.planner_warnings = off"))
+            for target in self.targets(conn, index):
+                params = Params()
+                compiler = QueryCompiler(
+                    target.layout, params, target.record.name, now, self.client.strict
+                )
+                try:
+                    node = compiler.compile(body.get("query"))
+                except (UnsupportedQueryError, MapperParsingError) as exc:
+                    raise search_error(400, "query_shard_exception", str(exc)) from exc
+                if node.pdb is None:
+                    node = Node(pdb=ALL.pdb, sql=node.sql)
+                table = self.catalog.table(target.record.table_name)
+                result = conn.execute(
+                    text(
+                        f"DELETE FROM {table} WHERE id IN "
+                        f"(SELECT t.id FROM {table} AS t WHERE {node.predicate()})"
+                    ),
+                    params.values,
+                )
+                deleted += result.rowcount
+        return {
+            "took": int((time.monotonic() - start) * 1000),
+            "timed_out": False,
+            "total": deleted,
+            "deleted": deleted,
+            "batches": 1,
+            "version_conflicts": 0,
+            "noops": 0,
+            "retries": {"bulk": 0, "search": 0},
+            "throttled_millis": 0,
+            "requests_per_second": -1.0,
+            "throttled_until_millis": 0,
+            "failures": [],
+        }
+
+
+def base64_id() -> str:
+    """A random scroll id."""
+    return uuid.uuid4().hex + uuid.uuid4().hex
+
+
+def _merge_source_param(current: Any, params: dict[str, Any]) -> Any:
+    includes, excludes = source_params(
+        {
+            "_source": params.get("_source", current),
+            **{
+                k: params[k]
+                for k in ("_source_includes", "_source_excludes")
+                if k in params
+            },
+        }
+    )
+    if includes is False:
+        return False
+    return {"includes": includes or [], "excludes": excludes or []}

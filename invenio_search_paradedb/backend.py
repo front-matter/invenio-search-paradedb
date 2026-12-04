@@ -58,6 +58,7 @@ class ParadeDBBackend(SearchBackend):
         return ParadeDBClient(
             engine=create_engine(uri, pool_pre_ping=True),
             schema=config.get("SEARCH_PARADEDB_SCHEMA", SEARCH_PARADEDB_SCHEMA),
+            strict=config.get("SEARCH_PARADEDB_STRICT_QUERIES", True),
         )
 
     def mappings_subfolder(self, module: str) -> str:

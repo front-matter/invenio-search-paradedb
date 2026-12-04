@@ -210,8 +210,10 @@ def test_dynamic_defaults(layout) -> None:
     assert kw["loose.n"] == 3
     assert kw["loose.d"] == "2024-03-01T00:00:00Z"
     assert kw["loose.o.inner.keyword"] == "x"
-    # The new fields are part of the layout from now on.
-    assert layout.fields["loose.s"].kind is Kind.TEXT
+    # The layout only learns new fields once their mapping is stored.
+    assert "loose.s" not in layout.fields
+    _, again = layout.project({"loose": {"s": "x"}})
+    assert again == {"loose": {"properties": {"s": props["s"]}}}
 
 
 DYNAMIC_TEMPLATES = {
@@ -257,11 +259,20 @@ def test_dynamic_templates() -> None:
     assert new["skip_count"] == {"type": "long"}
     assert projections[KW_COLUMN]["ids.num"] == "5"
     assert projections[KW_COLUMN]["a_count"] == 7
-    accent_col = layout.fields["title.en"].column
+    accent_col = next(c for c, t in layout.columns.items() if t.cast_sql() == accent)
     assert projections[accent_col] == {"title.en": "Hello", "title.de": "Hallo"}
 
-    # once mapped, a field is no longer new
-    _, new = layout.project({"a_count": 3})
+    # once its mapping is stored, a field is no longer new
+    merged = translate(
+        {
+            "mappings": {
+                **DYNAMIC_TEMPLATES,
+                "properties": {"a_count": new["a_count"]},
+            },
+            "settings": SETTINGS,
+        }
+    )
+    _, new = merged.project({"a_count": 3})
     assert new == {}
 
 
