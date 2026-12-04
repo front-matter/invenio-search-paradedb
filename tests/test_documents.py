@@ -258,3 +258,26 @@ def test_mget(rec: ParadeDBClient) -> None:
         body={"docs": [{"_index": "rec", "_id": "1", "_source": ["views"]}]}
     )["docs"]
     assert docs[0]["_source"] == {"views": 1}
+
+
+def test_ids_with_punctuation(rec: ParadeDBClient) -> None:
+    """Ids are matched as a whole (RDM ids look like "abcd-1234")."""
+    for doc_id in ("abcd-1234", "with space", "oaiset-c:2"):
+        rec.index(index="rec", id=doc_id, body={"title": doc_id})
+    queries = [
+        {"ids": {"values": ["abcd-1234", "oaiset-c:2"]}},
+        {"terms": {"_id": ["abcd-1234", "oaiset-c:2"]}},
+        {
+            "bool": {
+                "should": [
+                    {"term": {"_id": "abcd-1234"}},
+                    {"term": {"_id": "oaiset-c:2"}},
+                ]
+            }
+        },
+    ]
+    for query in queries:
+        hits = rec.search(index="rec", body={"query": query})["hits"]["hits"]
+        assert sorted(h["_id"] for h in hits) == ["abcd-1234", "oaiset-c:2"], query
+    hits = rec.search(index="rec", body={"query": {"ids": {"values": ["abcd"]}}})
+    assert hits["hits"]["hits"] == []

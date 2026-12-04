@@ -99,7 +99,10 @@ def bm25_index_ddl(schema: str, table: str, columns: dict[str, Tokenizer]) -> st
     )
     return (
         f"CREATE INDEX {quote_ident(pg_name(table, '_bm25'))} "
-        f"ON {quote_ident(schema)}.{quote_ident(table)} USING bm25 (id, {exprs})"
+        f"ON {quote_ident(schema)}.{quote_ident(table)} "
+        # The key field is indexed verbatim: ids like "abcd-1234" must match
+        # `ids`/`_id` queries as a whole, not as words.
+        f"USING bm25 ((id::pdb.literal), {exprs})"
     )
 
 
