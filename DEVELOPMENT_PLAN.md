@@ -201,25 +201,76 @@ In this package:
   fields are indexed as keywords (`<field>.name`, `<field>.parent`).
 
 ### Phase 3: documents and core search
-- Facade: `index`, `create`, `get`, `delete`, `bulk` (NDJSON actions, per-item
-  results, `errors` flag), `helpers.bulk` compatibility, `mget` and
-  `delete_by_query`.
-- `QueryTranslator` (JSON → SQLAlchemy `text()`/Core with bound parameters,
-  never string-interpolated user input):
-  - `match_all`, `ids`, `term(s)`, `range`, `exists`, `prefix`, `wildcard`
-  - `bool` (must/should/filter/must_not, `minimum_should_match` including
-    `MinShouldMatch("0<1")`)
-  - `match`, `multi_match` (best_fields, cross_fields, boosts), `match_phrase`
-  - `query_string` / `simple_query_string`. This is the main user-facing path.
-    It is parsed with a Lucene-syntax parser into ParadeDB queries
-    (`pdb.parse` or a structured equivalent).
-  - `nested` and `function_score`, best-effort.
-- Response shaping: `hits.total` (`track_total_hits`), `_source` includes and
-  excludes, `sort` (including `_score` via `pdb.score`), `from`/`size`,
-  `search_after`, `highlight` (`pdb.snippet`).
-- `scroll`/`scan`, which the CLI rebuild and exports use: keyset pagination on
-  `id` behind a server-side scroll-id table or a signed cursor.
-- `count`, `info` and `cluster.health` (stubs).
+Findings from pg_search 0.27.1 that shaped the design:
+- `paradedb.*` query builders (`boolean`, `term`, `term_set`, `range`,
+  `match` with a query-time `tokenizer`, `phrase_prefix`, `fuzzy_term`,
+  `disjunction_max`, `const_score`, `boost`, `exists`, `parse_with_field`)
+  nest as `searchqueryinput`. An OpenSearch query becomes one
+  `id @@@ <expr>`, scored natively.
+- Some things don't work on JSON sub-fields:
+  - `regex` finds nothing.
+  - `exists` needs a fast (literal) field.
+  - Float values match neither `numrange` nor `double` terms.
+  - The query parser crashes on some float ranges.
+  - Integer ranges need `int8range`.
+- Plain SQL predicates combined with `@@@` run as heap filters inside the
+  ParadeDB scan (top-K is kept), and `@@@` works inside SQL `OR`/`NOT`. It
+  does not work inside other expressions (`(… @@@ …)::int`).
+- `paradedb.score()` fails if PostgreSQL folds an outer `WHERE` into the
+  scan. Wrapped queries use a `MATERIALIZED` CTE.
+
+Done:
+- [x] `query.py`: the `QueryCompiler` turns the query DSL into a node made of a
+      ParadeDB expression AND an SQL predicate on the projection columns.
+      Supported queries:
+  - `match_all`/`match_none`, `term` (typed per field kind; normalizers are
+    applied to query values), `terms`, `ids`, `range` (date math, `format`,
+    `time_zone`, `relation` for range fields), `exists` (also on objects)
+  - `prefix`, `wildcard`, `regexp`, `fuzzy`, `case_insensitive`
+  - `match` (operator, fuzziness, `minimum_should_match`, `analyzer`,
+    `search_analyzer`), `match_phrase` (slop), `match_phrase_prefix`,
+    `match_bool_prefix`
+  - `multi_match` (best/most/cross_fields, phrase, phrase_prefix,
+    bool_prefix, field wildcards and boosts, `index.query.default_field`)
+  - `bool` (all of OpenSearch's `minimum_should_match` forms), `dis_max`,
+    `constant_score`
+  - best effort: `function_score`, `boosting`, `nested` (flattened)
+  - The SQL fallback covers float ranges, keyword ranges, regex and wildcard
+    patterns, text `exists` and mixed `should` clauses.
+  - Unsupported queries raise 400 (`SEARCH_PARADEDB_STRICT_QUERIES`) or are
+    ignored with a warning.
+- [x] `lucene.py`: `query_string` is parsed with luqum (as
+      invenio-records-resources does) into query DSL: fields and field
+      groups, AND/OR/NOT/+/-, the default operator, phrases with slop, fuzzy,
+      wildcards, regex, ranges (`[a TO b}`, `>=x`), boosts, `_exists_`,
+      escapes and object-field expansion.
+- [x] `datemath.py`: `now-1d/d`, `||` anchors, rounding by direction, partial
+      dates rounded up for `gt`/`lte`, time zones.
+- [x] `documents.py`:
+  - `index`, `create`, `update` (doc, upsert, noop), `delete`, `get`,
+    `get_source`, `exists`, `mget`, and `bulk` (NDJSON, lists,
+    `helpers.bulk`/`streaming_bulk`)
+  - external/external_gte versions, `if_seq_no`, alias write indices
+  - auto-creating missing indices from templates
+  - dynamic mapping persisted in the same transaction
+  - Rows are locked in id order, so concurrent bulk requests don't
+    deadlock.
+- [x] `search.py`:
+  - `search` (`size`/`from`, the 10,000 result window, `sort` with
+    mode/missing/unmapped_type and epoch-millis date sort values,
+    `search_after`, `_source` filtering, `version`, `seq_no_primary_term`,
+    `track_total_hits` with a capped count, `min_score`, `post_filter`,
+    `q`)
+  - multi-index search over `UNION ALL`, and alias filters
+  - `count`, `delete_by_query`, `scroll`/`clear_scroll` (`_scrolls` table;
+    `_doc` scans page by keyset)
+- [x] Tests: about 230 new tests. They cover every query type against a live
+      corpus, the write semantics, an RDM record on the real v14 mapping
+      (RDM search, facet filters, sort options), and invenio-search's
+      `RecordsSearchV2` and opensearch-dsl `Search`/`scan`.
+- Not done (yet): `highlight` (ignored), `simple_query_string`, `collapse`,
+  `suggest`, scripts, `terms` lookup, `has_child`/`has_parent`, geo queries,
+  `percolate`. Aggregations raise 400 until phase 4.
 
 ### Phase 4: aggregations (facets and stats)
 - `terms` (with `size`, `order`, `min_doc_count`), `filter`/`filters`,
@@ -263,7 +314,9 @@ In this package:
 | `geo_point`/`geo_shape` (record locations) are not indexed | Not used by default RDM search; document. Could use PostGIS columns later |
 | Analysis differences: `char_filter` (`strip_special_chars`), `preserve_original`, shingles for `search_as_you_type` | Warnings at translation time; compare autocomplete results in phase 5 |
 | Data streams (audit logs, job logs) | A data stream is a plain index created from the template on first write |
-| Dynamic fields mutate the cached layout before the caller persists them | Phase 3 writer persists new mappings in the same transaction, and drops the cached layout on failure |
+| Catalog lookups on every request (indices, aliases) | Phase 5: cache the catalog per process and invalidate it with a version counter |
+| `nested` queries use flattened semantics | Evaluate inner queries per nested object in SQL (`jsonb_path_exists`) if RDM needs it; only `domains.org` is nested in v14 |
+| Scores differ for clauses evaluated in SQL (mixed `should`/`must_not`) | Only filters and rare patterns take this path; full-text clauses stay in ParadeDB |
 | `invenio-search` change not accepted upstream | Maintain the fork; the change is small and confined to backend selection |
 
 ## 5. Dependency summary
