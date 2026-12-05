@@ -8,7 +8,7 @@ import pytest
 from opensearch_dsl import Q, Search
 from opensearchpy import helpers
 from opensearchpy.exceptions import NotFoundError, RequestError
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 
 from invenio_search_paradedb.client import ParadeDBClient
@@ -106,16 +106,34 @@ DOCS: dict[str, dict[str, Any]] = {
 }
 
 
+SORT_FIELDS = [
+    *[
+        f"{sign}{f}"
+        for f in ("views", "created", "type", "size", "tags")
+        for sign in "+-"
+    ],
+    "ident",
+    "-pub",  # booleans have no sort column
+]
+
+
 @pytest.fixture(scope="module")
 def corpus(paradedb_engine: Engine) -> Iterator[ParadeDBClient]:
     schema = f"search_test_{uuid.uuid4().hex[:12]}"
     client = ParadeDBClient(paradedb_engine, schema)
     client.indices.create(index="rec-v1", body=BODY)
     client.indices.put_alias(index="rec-v1", name="rec")
-    helpers.bulk(
-        client,
-        [{"_index": "rec", "_id": i, "_source": d} for i, d in DOCS.items()],
-    )
+    # the same documents, sorted from typed sort columns
+    sorted_body = {
+        **BODY,
+        "settings": {**BODY["settings"], "index.paradedb.sort_fields": SORT_FIELDS},
+    }
+    client.indices.create(index="rec-sorted", body=sorted_body)
+    for index in ("rec", "rec-sorted"):
+        helpers.bulk(
+            client,
+            [{"_index": index, "_id": i, "_source": d} for i, d in DOCS.items()],
+        )
     yield client
     with paradedb_engine.begin() as conn:
         conn.execute(text(f"DROP SCHEMA IF EXISTS {quote_ident(schema)} CASCADE"))
@@ -395,11 +413,46 @@ def test_scores_rank_better_matches_first(corpus: ParadeDBClient) -> None:
     ],
 )
 def test_sort(corpus: ParadeDBClient, sort: Any, expected: str) -> None:
-    response = corpus.search(
-        index="rec", body={"query": {"match_all": {}}, "sort": sort}
-    )
-    assert "".join(h["_id"] for h in response["hits"]["hits"]) == expected
-    assert all(h["_score"] is None for h in response["hits"]["hits"])
+    responses = [
+        corpus.search(index=index, body={"query": {"match_all": {}}, "sort": sort})
+        for index in ("rec", "rec-sorted")
+    ]
+    for response in responses:
+        assert "".join(h["_id"] for h in response["hits"]["hits"]) == expected
+        assert all(h["_score"] is None for h in response["hits"]["hits"])
+    # sort columns give the same sort values as the documents' fields
+    plain, columns = ([h["sort"] for h in r["hits"]["hits"]] for r in responses)
+    assert plain == columns
+
+
+@pytest.mark.parametrize(
+    ("sort", "top_k"),
+    [
+        ([{"created": "desc"}, {"views": "desc"}], True),
+        (["type", {"size": {"order": "asc", "missing": "_first"}}], True),
+        ([{"views": {"order": "desc", "mode": "avg"}}], False),  # no column
+    ],
+)
+def test_sort_columns_use_top_k(
+    corpus: ParadeDBClient, paradedb_engine: Engine, sort: Any, top_k: bool
+) -> None:
+    """ParadeDB returns the top hits from the index for sort columns."""
+    statements: list[str] = []
+
+    def capture(conn, cursor, statement, parameters, context, many) -> None:
+        if "ORDER BY" in statement and not statement.startswith("EXPLAIN"):
+            statements.append(cursor.mogrify(statement, parameters).decode())
+
+    event.listen(paradedb_engine, "before_cursor_execute", capture)
+    try:
+        corpus.search(index="rec-sorted", body={"sort": sort, "size": 2})
+    finally:
+        event.remove(paradedb_engine, "before_cursor_execute", capture)
+    with paradedb_engine.connect() as conn:
+        plan = "\n".join(
+            row[0] for row in conn.execute(text("EXPLAIN " + statements[-1]))
+        )
+    assert ("TopK" in plan) is top_k, plan
 
 
 def test_sort_errors(corpus: ParadeDBClient) -> None:

@@ -156,3 +156,34 @@ def test_build_client_separate_search_database() -> None:
     with app.app_context():
         assert client.engine is not db.engine
     assert client.engine.url.database == "search"
+
+
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        (
+            {
+                "RDM_SORT_OPTIONS": {
+                    "bestmatch": {"fields": ["_score"]},
+                    "newest": {"fields": ["-created"]},
+                    "oldest": {"fields": ["created"]},
+                    "version": {"fields": ["-versions.index"]},
+                },
+                "COMMUNITIES_SORT_OPTIONS": {"newest": {"fields": ["-created"]}},
+                "OTHER": {"newest": {"fields": ["-ignored"]}},
+            },
+            ["-created", "created", "-versions.index"],
+        ),
+        (
+            {
+                "RDM_SORT_OPTIONS": {"x": {"fields": ["-created"]}},
+                "SEARCH_PARADEDB_SORT_FIELDS": ["title.sort"],
+            },
+            ["title.sort"],
+        ),
+        ({"RDM_SORT_OPTIONS": {"x": {"fields": ["-created"]}}}, ["-created"]),
+    ],
+)
+def test_sort_fields_from_config(config: dict, expected: list[str]) -> None:
+    app = _search_app(SQLALCHEMY_DATABASE_URI="postgresql+psycopg2://u:p@h/r", **config)
+    assert app.extensions["invenio-search"].client.sort_fields == expected

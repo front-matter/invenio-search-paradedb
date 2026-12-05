@@ -4,7 +4,6 @@ Implements the subset of ``opensearchpy.client.IndicesClient`` that
 invenio-search, its CLI and the InvenioRDM v14 modules call.
 """
 
-import json
 from collections.abc import Iterable
 from copy import deepcopy
 from fnmatch import fnmatchcase
@@ -32,7 +31,13 @@ from .exceptions import (
     MappingConflictError,
     UnsupportedMappingError,
 )
-from .mapping import IndexLayout, translate
+from .mapping import (
+    SORT_FIELDS_SETTING,
+    IndexLayout,
+    column_value,
+    sort_fields,
+    translate,
+)
 from .responses import ack, api, search_error, shards
 from .templates import (
     field_paths,
@@ -152,6 +157,11 @@ class IndicesClient:
             catalog.templates(conn, "component"),
         )
         settings = merge_settings(settings, normalize_settings(body.get("settings")))
+        if self.client.sort_fields and not sort_fields(settings):
+            settings = merge_settings(
+                settings,
+                {"index": {"paradedb": {SORT_FIELDS_SETTING: self.client.sort_fields}}},
+            )
         try:
             mappings = merge_mappings(
                 mappings, body.get("mappings") or {}, strict=False
@@ -166,7 +176,7 @@ class IndicesClient:
             with conn.begin_nested():
                 record = catalog.insert_index(conn, name, table, mappings, settings)
                 for statement in create_table_ddl(
-                    catalog.schema, table, layout.columns
+                    catalog.schema, table, layout.columns, _sort_types(layout)
                 ):
                     conn.execute(text(statement))
         except (IntegrityError, ProgrammingError) as exc:
@@ -339,38 +349,16 @@ class IndicesClient:
         if mappings == record.mappings:
             return
         old_layout = catalog.layout(record)
-
-        existing = self._projection_columns(conn, record.table_name)
-        missing = [c for c in new_layout.columns if c not in existing]
-        if missing:
-            conn.execute(text(drop_bm25_index_ddl(catalog.schema, record.table_name)))
-            conn.execute(
-                text(add_columns_ddl(catalog.schema, record.table_name, missing))
-            )
-
         changed = {
             path
             for path, spec in new_layout.fields.items()
             if old_layout.fields.get(path) != spec
         }
-        if missing or changed & _copy_targets(mappings):
-            # A new column, or values copied from anywhere: re-project all rows.
-            sources = None
+        if changed & _copy_targets(mappings):
+            sources = None  # values copied from anywhere: re-project all rows
         else:
             sources = sorted({new_layout.fields[p].source for p in changed})
-        if sources is None or sources:
-            count = self._reproject(conn, record, new_layout, sources)
-        else:
-            count = 0
-
-        if missing:
-            conn.execute(
-                text(
-                    bm25_index_ddl(
-                        catalog.schema, record.table_name, new_layout.columns
-                    )
-                )
-            )
+        missing, count = self._sync_columns(conn, record, new_layout, sources)
         catalog.update_index(conn, name, mappings=mappings)
         log.info(
             "mapping updated",
@@ -380,12 +368,55 @@ class IndicesClient:
             reprojected=count,
         )
 
+    def _sync_columns(
+        self,
+        conn: Connection,
+        record: IndexRecord,
+        layout: IndexLayout,
+        sources: list[str] | None,
+    ) -> tuple[list[str], int]:
+        """Bring an index's table up to ``layout``.
+
+        Adds missing projection and sort columns, re-projects the rows that
+        contain ``sources`` (all rows if ``None`` or if columns were added),
+        and rebuilds the BM25 index when columns were added.
+
+        :returns: The added columns and the number of re-projected rows.
+        """
+        catalog = self.catalog
+        existing = self._projection_columns(conn, record.table_name)
+        types = layout.column_types()
+        missing = {c: t for c, t in types.items() if c not in existing}
+        if missing:
+            conn.execute(text(drop_bm25_index_ddl(catalog.schema, record.table_name)))
+            conn.execute(
+                text(add_columns_ddl(catalog.schema, record.table_name, missing))
+            )
+            sources = None
+        count = (
+            self._reproject(conn, record, layout, sources)
+            if sources is None or sources
+            else 0
+        )
+        if missing:
+            conn.execute(
+                text(
+                    bm25_index_ddl(
+                        catalog.schema,
+                        record.table_name,
+                        layout.columns,
+                        _sort_types(layout),
+                    )
+                )
+            )
+        return list(missing), count
+
     def _projection_columns(self, conn: Connection, table: str) -> set[str]:
         rows = conn.execute(
             text(
                 "SELECT column_name FROM information_schema.columns "
                 "WHERE table_schema = :schema AND table_name = :table "
-                "AND column_name LIKE 'f\\_%'"
+                "AND (column_name LIKE 'f\\_%' OR column_name LIKE 's\\_%')"
             ),
             {"schema": self.catalog.schema, "table": table},
         )
@@ -408,9 +439,10 @@ class IndicesClient:
                 params[f"p{i}"] = _json_path(source)
                 clauses.append(f"jsonb_path_exists(doc, CAST(:p{i} AS jsonpath))")
             condition = "(" + " OR ".join(clauses) + ")"
-        columns = list(layout.columns)
+        types = layout.column_types()
+        columns = list(types)
         assignments = ", ".join(
-            f"{quote_ident(c)} = CAST(:{c} AS jsonb)" for c in columns
+            f"{quote_ident(c)} = CAST(:{c} AS {types[c]})" for c in columns
         )
         update = text(f"UPDATE {table} SET {assignments} WHERE id = :id")
         select = text(
@@ -437,8 +469,7 @@ class IndicesClient:
                     ) from exc
                 values: dict[str, Any] = {"id": row.id}
                 for c in columns:
-                    value = projections.get(c)
-                    values[c] = json.dumps(value) if value else None
+                    values[c] = column_value(types[c], projections.get(c))
                 batch.append(values)
             conn.execute(update, batch)
             count += len(rows)
@@ -480,6 +511,17 @@ class IndicesClient:
                 record = self.catalog.get_index(conn, name, for_update=True)
                 assert record is not None
                 settings = merge_settings(record.settings, update)
+                if sort_fields(settings) != sort_fields(record.settings):
+                    layout = translate(
+                        {"mappings": record.mappings, "settings": settings}
+                    )
+                    added, count = self._sync_columns(conn, record, layout, [])
+                    log.info(
+                        "sort fields updated",
+                        index=name,
+                        new_columns=added,
+                        reprojected=count,
+                    )
                 self.catalog.update_index(conn, name, settings=settings)
         return ack()
 
@@ -753,3 +795,7 @@ def _plural(args: dict[str, Any], singular: str, plural: str) -> list[str]:
             400, "action_request_validation_exception", f"[{singular}] is required"
         )
     return split_names(value)
+
+
+def _sort_types(layout: IndexLayout) -> dict[str, str]:
+    return {c: sort.sql_type for c, sort in layout.sort_columns.items()}

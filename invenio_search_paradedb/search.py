@@ -366,6 +366,15 @@ class Searcher:
             )
         if sql_type != "numeric" and mode not in ("min", "max"):
             mode = "max" if key.desc else "min"
+        column = target.layout.sort_column(spec.path, mode)
+        if column is not None and column.sql_type == sql_type:
+            # a typed, indexed column: ParadeDB returns the top hits directly
+            expr = f't."{column.column}"'
+            if sql_type == "text":
+                expr += ' COLLATE "C"'
+            if key.missing not in ("_last", "_first", None):
+                expr = f"COALESCE({expr}, {params.bind(str(key.missing), sql_type)})"
+            return expr, sql_type
         path = params.bind(spec.path)
         value = f't."{spec.column}" -> {path}'
         expr = (

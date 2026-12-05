@@ -25,6 +25,20 @@ If ``False``, unsupported clauses are logged at WARNING level and dropped,
 which may broaden results. Keep ``True`` outside of experimentation.
 """
 
+SEARCH_PARADEDB_SORT_FIELDS: list[str] | None = None
+"""Fields that new indices sort from typed, indexed columns.
+
+ParadeDB returns the top hits of a sorted search straight from its index only
+for columns; other sorts read every matching document. Entries are field paths,
+``-`` first for descending sorts (``["-created", "created"]``); each mapped
+date, number or keyword field gets a column (at most 30 columns per index,
+analyzers included). ``None`` (default) takes the fields of the application's
+sort options, every ``*_SORT_OPTIONS`` setting (``RDM_SORT_OPTIONS``, …).
+
+Stored per index as ``index.paradedb.sort_fields``; existing indices get the
+columns with ``put_settings`` on that setting.
+"""
+
 SEARCH_PARADEDB_UPDATE_EXTENSION: bool = False
 """Update ``pg_search`` in the database when the application starts.
 

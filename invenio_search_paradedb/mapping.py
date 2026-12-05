@@ -18,10 +18,19 @@ A projection is a flat object keyed by the full OpenSearch field path, e.g.
 
 PostgreSQL limits an index to 32 columns, so per-field expressions are not an
 option: the RDM record mapping alone has more than 400 fields.
+
+ParadeDB sorts a search's top hits from its index (a "Top K" scan) only on
+columns, not on fields inside JSON. The fields listed in the index setting
+``index.paradedb.sort_fields`` therefore also get a typed *sort column*
+``s_<min|max>_<hash>`` holding the document's smallest or largest value, as
+OpenSearch sorts multi-valued fields. ``-created`` (descending) needs the
+largest value, ``created`` (ascending) the smallest.
 """
 
 import enum
 import fnmatch
+import hashlib
+import json
 import math
 import re
 from collections.abc import Iterator
@@ -35,7 +44,9 @@ from .exceptions import MapperParsingError, UnsupportedMappingError
 from .templates import expand_dots
 
 KW_COLUMN = "f_kw"
-MAX_COLUMNS = 31  # PostgreSQL INDEX_MAX_KEYS (32) minus the key field
+# PostgreSQL INDEX_MAX_KEYS (32) minus the key field and seq_no
+MAX_COLUMNS = 30
+SORT_FIELDS_SETTING = "sort_fields"  # index.paradedb.sort_fields
 
 
 class Kind(enum.StrEnum):
@@ -135,6 +146,31 @@ class _Child:
     flat: bool = False  # flat_object: index all leaves as keywords
 
 
+_SORT_TYPES = {Kind.DATE: "timestamptz", Kind.NUMBER: "numeric", Kind.KEYWORD: "text"}
+
+
+@dataclass(frozen=True)
+class SortColumn:
+    """A typed column with one sort value per document.
+
+    :param field: The OpenSearch field path.
+    :param mode: ``"min"`` (ascending sorts) or ``"max"`` (descending).
+    :param sql_type: ``timestamptz``, ``numeric`` or ``text``.
+    :param column: The column name.
+    """
+
+    field: str
+    mode: str
+    sql_type: str
+    column: str
+
+    @staticmethod
+    def name(field: str, mode: str) -> str:
+        """Column name for ``field`` and ``mode``."""
+        digest = hashlib.sha1(field.encode()).hexdigest()[:10]
+        return f"s_{mode}_{digest}"
+
+
 @dataclass
 class IndexLayout:
     """The ParadeDB layout of one OpenSearch index.
@@ -152,6 +188,18 @@ class IndexLayout:
     numeric_detection: bool = False
     dynamic_templates: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    sort_columns: dict[str, SortColumn] = field(default_factory=dict)
+
+    def sort_column(self, path: str, mode: str) -> SortColumn | None:
+        """The sort column of ``path`` for ``mode`` (``min``/``max``), if any."""
+        return self.sort_columns.get(SortColumn.name(path, mode))
+
+    def column_types(self) -> dict[str, str]:
+        """SQL type of every column written per document, by name."""
+        return {
+            **{c: "jsonb" for c in self.columns},
+            **{c: s.sql_type for c, s in self.sort_columns.items()},
+        }
 
     def project(
         self, doc: dict[str, Any]
@@ -187,10 +235,15 @@ class IndexLayout:
             if spec is None:
                 raise MapperParsingError(f"copy_to target [{target}] is not mapped")
             self._emit(spec, value, out)
-        projections = {
+        projections: dict[str, Any] = {
             column: {k: v[0] if len(v) == 1 else v for k, v in values.items()}
             for column, values in out.items()
         }
+        for name, sort in self.sort_columns.items():
+            spec = self.fields[sort.field]
+            values = out.get(spec.column, {}).get(spec.path)
+            if values:
+                projections[name] = _sort_value(spec, values, sort.mode)
         return projections, new
 
     def _project_object(
@@ -551,7 +604,52 @@ def translate(body: dict[str, Any]) -> IndexLayout:
             f"mapping needs {len(layout.columns)} analyzer columns; at most "
             f"{MAX_COLUMNS} are supported"
         )
+    _add_sort_columns(layout, sort_fields(settings))
     return layout
+
+
+def sort_fields(settings: dict[str, Any]) -> list[str]:
+    """``index.paradedb.sort_fields`` of normalised settings."""
+    value = (settings.get("index") or {}).get("paradedb", {}).get(SORT_FIELDS_SETTING)
+    if isinstance(value, str):
+        value = [v.strip() for v in value.split(",") if v.strip()]
+    return [str(v) for v in value or []]
+
+
+def _add_sort_columns(layout: IndexLayout, signed: list[str]) -> None:
+    """Sort columns for the mapped date, number and keyword fields.
+
+    Fields inside ``nested`` objects are skipped (OpenSearch sorts them with
+    a ``nested`` clause), and so are fields beyond the column limit.
+    """
+    for entry in signed:
+        path = entry.lstrip("+-")
+        mode = "max" if entry.startswith("-") else "min"
+        spec = layout.fields.get(path)
+        if spec is None or spec.nested_path or spec.kind not in _SORT_TYPES:
+            continue
+        name = SortColumn.name(path, mode)
+        if name in layout.sort_columns:
+            continue
+        if len(layout.columns) + len(layout.sort_columns) >= MAX_COLUMNS:
+            layout.warnings.append(f"no sort column for [{entry}]: column limit")
+            continue
+        layout.sort_columns[name] = SortColumn(path, mode, _SORT_TYPES[spec.kind], name)
+
+
+def column_value(sql_type: str, value: Any) -> Any:
+    """A projection (``jsonb``) or sort column value as a bind parameter."""
+    if sql_type == "jsonb":
+        return json.dumps(value) if value else None
+    return value
+
+
+def _sort_value(spec: FieldSpec, values: list[Any], mode: str) -> Any:
+    """The smallest or largest of a field's projected values."""
+    pick = max if mode == "max" else min
+    if spec.kind is Kind.DATE:
+        return pick(values, key=lambda v: datetime.fromisoformat(v))
+    return pick(values)
 
 
 def _register_tokenizers(layout: IndexLayout, definition: dict[str, Any]) -> None:

@@ -37,7 +37,33 @@ instead.
 | `SEARCH_PARADEDB_SCHEMA` | `search` | Schema for document tables |
 | `SEARCH_PARADEDB_MIN_EXTENSION_VERSION` | `0.27.0` | Minimum `pg_search` version |
 | `SEARCH_PARADEDB_STRICT_QUERIES` | `True` | Raise on unsupported query DSL |
+| `SEARCH_PARADEDB_SORT_FIELDS` | `None` (fields of all `*_SORT_OPTIONS`) | Fields new indices sort from typed, indexed columns, e.g. `["-created", "created"]` |
 | `SEARCH_PARADEDB_UPDATE_EXTENSION` | `False` | Run `ALTER EXTENSION pg_search UPDATE` at startup when the database's extension is older than the server's library (needs extension owner or superuser) |
+
+## Sorting
+
+ParadeDB returns the top hits of a sorted search straight from its index only
+when the sort is on a table column. Fields inside the JSON projections are
+sorted by reading every matching document, which takes hundreds of
+milliseconds for tens of thousands of hits. New indices therefore get a typed
+column for each field in `SEARCH_PARADEDB_SORT_FIELDS` (by default, the fields
+of the application's sort options) that the index maps as a date, number or
+keyword, outside `nested` objects. The list is stored as the index setting
+`index.paradedb.sort_fields`.
+
+Indices created before get the columns without re-indexing, filled from the
+stored documents:
+
+```python
+from invenio_search.proxies import current_search_client
+from invenio_search_paradedb.backend import sort_option_fields
+from flask import current_app
+
+current_search_client.indices.put_settings(
+    index="*",
+    body={"index.paradedb.sort_fields": sort_option_fields(current_app.config)},
+)
+```
 
 ## License
 

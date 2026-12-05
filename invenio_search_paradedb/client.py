@@ -84,17 +84,26 @@ class Transport:
 class ParadeDBClient:
     """OpenSearch-compatible client storing documents in ParadeDB."""
 
-    def __init__(self, engine: Engine, schema: str, strict: bool = True) -> None:
+    def __init__(
+        self,
+        engine: Engine,
+        schema: str,
+        strict: bool = True,
+        sort_fields: list[str] | None = None,
+    ) -> None:
         """Create the facade.
 
         :param engine: SQLAlchemy engine for the ParadeDB database.
         :param schema: Schema holding the catalog and the document tables.
         :param strict: Reject queries the translator does not support
             (``SEARCH_PARADEDB_STRICT_QUERIES``) instead of ignoring them.
+        :param sort_fields: Default ``index.paradedb.sort_fields`` of new
+            indices, e.g. ``["-created", "created"]``.
         """
         self.engine = engine
         self.schema = schema
         self.strict = strict
+        self.sort_fields = list(sort_fields or [])
         # Evaluate eligible aggregations inside ParadeDB (pdb.agg).
         self.aggregation_pushdown = True
         self.catalog = Catalog(engine, schema)

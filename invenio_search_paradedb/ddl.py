@@ -83,11 +83,19 @@ def catalog_ddl(schema: str) -> list[str]:
 
 
 def create_table_ddl(
-    schema: str, table: str, columns: dict[str, Tokenizer]
+    schema: str,
+    table: str,
+    columns: dict[str, Tokenizer],
+    sort_columns: dict[str, str] | None = None,
 ) -> list[str]:
-    """Statements that create an index's table and its BM25 index."""
+    """Statements that create an index's table and its BM25 index.
+
+    :param columns: Projection columns (``jsonb``) and their tokenizers.
+    :param sort_columns: Sort columns and their SQL types.
+    """
     qualified = f"{quote_ident(schema)}.{quote_ident(table)}"
-    projection = ",\n".join(f"{quote_ident(c)} jsonb" for c in columns)
+    typed = {**{c: "jsonb" for c in columns}, **(sort_columns or {})}
+    projection = ",\n".join(f"{quote_ident(c)} {t}" for c, t in typed.items())
     sequence = seq_name(schema, table)
     return [
         # _seq_no increases with every write, per index (OpenSearch: per
@@ -100,21 +108,35 @@ def create_table_ddl(
             doc jsonb NOT NULL,
             {projection}
         )""",
-        bm25_index_ddl(schema, table, columns),
+        bm25_index_ddl(schema, table, columns, sort_columns),
     ]
 
 
-def bm25_index_ddl(schema: str, table: str, columns: dict[str, Tokenizer]) -> str:
-    """``CREATE INDEX … USING bm25`` over the projection columns."""
-    exprs = ", ".join(
-        f"({quote_ident(c)}::{tok.cast_sql()})" for c, tok in columns.items()
-    )
+def bm25_index_ddl(
+    schema: str,
+    table: str,
+    columns: dict[str, Tokenizer],
+    sort_columns: dict[str, str] | None = None,
+) -> str:
+    """``CREATE INDEX … USING bm25`` over the projection and sort columns.
+
+    ``seq_no`` and the sort columns are fast fields, so ParadeDB can return
+    the top hits of sorted searches from the index (ties by ``seq_no``).
+    """
+    exprs = [f"({quote_ident(c)}::{tok.cast_sql()})" for c, tok in columns.items()]
+    exprs.append("seq_no")
+    for column, sql_type in (sort_columns or {}).items():
+        exprs.append(
+            f"({quote_ident(column)}::pdb.literal)"
+            if sql_type == "text"
+            else quote_ident(column)
+        )
     return (
         f"CREATE INDEX {quote_ident(pg_name(table, '_bm25'))} "
         f"ON {quote_ident(schema)}.{quote_ident(table)} "
         # The key field is indexed verbatim: ids like "abcd-1234" must match
         # `ids`/`_id` queries as a whole, not as words.
-        f"USING bm25 ((id::pdb.literal), {exprs})"
+        f"USING bm25 ((id::pdb.literal), {', '.join(exprs)})"
     )
 
 
@@ -126,9 +148,9 @@ def drop_bm25_index_ddl(schema: str, table: str) -> str:
     )
 
 
-def add_columns_ddl(schema: str, table: str, columns: list[str]) -> str:
-    """Add projection columns to an index's table."""
-    adds = ", ".join(f"ADD COLUMN {quote_ident(c)} jsonb" for c in columns)
+def add_columns_ddl(schema: str, table: str, columns: dict[str, str]) -> str:
+    """Add projection or sort columns (name: SQL type) to an index's table."""
+    adds = ", ".join(f"ADD COLUMN {quote_ident(c)} {t}" for c, t in columns.items())
     return f"ALTER TABLE {quote_ident(schema)}.{quote_ident(table)} {adds}"
 
 

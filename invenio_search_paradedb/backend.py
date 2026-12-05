@@ -7,8 +7,9 @@ DEVELOPMENT_PLAN.md).
 
 import threading
 import warnings
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from importlib.resources import files
+from typing import Any
 
 from flask import Flask
 from invenio_search.backends.base import SearchBackend
@@ -49,6 +50,25 @@ def application_engine(app: Flask) -> Engine | None:
             return db_ext.engine
     except (RuntimeError, KeyError):
         return None
+
+
+def sort_option_fields(config: Mapping[str, Any]) -> list[str]:
+    """Signed sort fields of all ``*_SORT_OPTIONS`` settings.
+
+    InvenioRDM's sort options look like ``{"newest": {"fields":
+    ["-created"]}}``; ``_score`` and other meta fields are skipped.
+    """
+    fields: dict[str, None] = {}
+    for key in sorted(config):
+        options = config[key]
+        if not key.endswith("_SORT_OPTIONS") or not isinstance(options, dict):
+            continue
+        for option in options.values():
+            names = option.get("fields") if isinstance(option, dict) else None
+            for name in names if isinstance(names, list) else []:
+                if isinstance(name, str) and not name.lstrip("+-").startswith("_"):
+                    fields[name] = None
+    return list(fields)
 
 
 class ParadeDBBackend(SearchBackend):
@@ -92,10 +112,12 @@ class ParadeDBBackend(SearchBackend):
                 "Set SEARCH_PARADEDB_DATABASE_URI or SQLALCHEMY_DATABASE_URI"
             )
         engine = None if separate else application_engine(self.app)
+        sort = config.get("SEARCH_PARADEDB_SORT_FIELDS")
         return ParadeDBClient(
             engine=engine or shared_engine(uri),
             schema=config.get("SEARCH_PARADEDB_SCHEMA", SEARCH_PARADEDB_SCHEMA),
             strict=config.get("SEARCH_PARADEDB_STRICT_QUERIES", True),
+            sort_fields=sort_option_fields(config) if sort is None else sort,
         )
 
     def mappings_subfolder(self, module: str) -> str:

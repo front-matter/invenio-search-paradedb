@@ -445,3 +445,83 @@ def test_responses_do_not_share_cached_mappings(client: ParadeDBClient) -> None:
     assert (
         client.indices.get_mapping(index="one")["one"]["mappings"] == BODY["mappings"]
     )
+
+
+SORTABLE = {
+    "mappings": {
+        "properties": {
+            "created": {"type": "date"},
+            "views": {"type": "long"},
+            "title": {"type": "text", "fields": {"sort": {"type": "keyword"}}},
+            "org": {"type": "nested", "properties": {"id": {"type": "keyword"}}},
+        }
+    }
+}
+
+
+def _columns(client: ParadeDBClient, index: str) -> dict[str, str]:
+    with client.engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT column_name, data_type FROM information_schema.columns "
+                "WHERE table_schema = :s AND table_name = :t "
+                "AND column_name LIKE 's\\_%'"
+            ),
+            {"s": client.schema, "t": index},
+        )
+        return {r.column_name: r.data_type for r in rows}
+
+
+def _sorted_ids(client: ParadeDBClient, index: str, sort: Any) -> list[str]:
+    hits = client.search(index=index, body={"sort": sort})["hits"]["hits"]
+    return [h["_id"] for h in hits]
+
+
+def test_sort_columns_from_client_default(client: ParadeDBClient) -> None:
+    client.sort_fields = ["-created", "views", "title.sort", "org.id", "title", "nope"]
+    client.indices.create(index="s", body=SORTABLE)
+    settings = client.indices.get_settings(index="s")["s"]["settings"]["index"]
+    assert settings["paradedb"]["sort_fields"] == client.sort_fields
+    # nested, text and unmapped fields get no column
+    assert sorted(_columns(client, "s").values()) == [
+        "numeric",
+        "text",
+        "timestamp with time zone",
+    ]
+
+
+def test_sort_columns_added_by_put_settings(client: ParadeDBClient) -> None:
+    """Existing indices get sort columns without re-indexing."""
+    client.indices.create(index="s", body=SORTABLE)
+    docs = {
+        "a": {"created": ["2020-01-01", "2024-01-01T00:00:00.5"], "views": [5, 1]},
+        "b": {"created": "2024-01-01T00:00:00", "views": 3},
+        "c": {"title": "no dates"},
+    }
+    for doc_id, doc in docs.items():
+        client.index(index="s", id=doc_id, body=doc)
+    sorts = [[{"created": "desc"}], [{"views": "asc"}], [{"views": "desc"}]]
+    before = [_sorted_ids(client, "s", sort) for sort in sorts]
+    assert before == [["a", "b", "c"], ["a", "b", "c"], ["a", "b", "c"]]
+
+    client.indices.put_settings(
+        index="s", body={"index.paradedb.sort_fields": ["-created", "views", "-views"]}
+    )
+    assert len(_columns(client, "s")) == 3
+    assert [_sorted_ids(client, "s", sort) for sort in sorts] == before
+    client.index(index="s", id="d", body={"created": "2030-01-01", "views": 0})
+    assert _sorted_ids(client, "s", [{"created": "desc"}])[0] == "d"
+
+
+def test_sort_column_added_by_put_mapping(client: ParadeDBClient) -> None:
+    """Fields added later (custom fields) get their listed sort column."""
+    body = {**SORTABLE, "settings": {"index.paradedb.sort_fields": ["-cited"]}}
+    client.indices.create(index="s", body=body)
+    client.index(index="s", id="a", body={"views": 1})
+    assert _columns(client, "s") == {}
+    client.indices.put_mapping(
+        index="s", body={"properties": {"cited": {"type": "long"}}}
+    )
+    assert list(_columns(client, "s").values()) == ["numeric"]
+    client.index(index="s", id="b", body={"cited": 7})
+    assert _sorted_ids(client, "s", [{"cited": "desc"}]) == ["b", "a"]

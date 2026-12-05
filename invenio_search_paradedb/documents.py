@@ -38,6 +38,7 @@ from .catalog import IndexRecord
 from .ddl import quote_ident, seq_name
 from .exceptions import MapperParsingError
 from .indices import validate_index_name
+from .mapping import column_value
 from .responses import api, jsonable, search_error
 from .source import filter_source, source_params
 from .templates import merge_mappings
@@ -485,9 +486,10 @@ class Documents:
                 text(f"DELETE FROM {table} WHERE id = ANY(:ids)"), {"ids": deletes}
             )
         if upserts:
-            columns = list(layout.columns)
+            types = layout.column_types()
+            columns = list(types)
             names = ", ".join(quote_ident(c) for c in columns)
-            values = ", ".join(f"CAST(:{c} AS jsonb)" for c in columns)
+            values = ", ".join(f"CAST(:{c} AS {types[c]})" for c in columns)
             updates = ", ".join(
                 f"{quote_ident(c)} = EXCLUDED.{quote_ident(c)}" for c in columns
             )
@@ -515,7 +517,7 @@ class Documents:
                 }
                 proj = projections[doc_id]
                 for c in columns:
-                    row[c] = json.dumps(proj[c]) if c in proj else None
+                    row[c] = column_value(types[c], proj.get(c))
                 batch.append(row)
             conn.execute(statement, batch)
 
