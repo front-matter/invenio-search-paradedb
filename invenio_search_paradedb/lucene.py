@@ -25,9 +25,12 @@ Fields = list[tuple[FieldSpec, float]]
 
 _WILDCARD = re.compile(r"(?<!\\)[*?]")
 _ESCAPE = re.compile(r"\\(.)")
-# Syntax characters luqum accepts inside a word but Lucene's classic query
-# parser (OpenSearch) rejects unless escaped: "test!" and "10.1234/abcd".
-_INVALID_IN_WORD = re.compile(r"(?<!\\)[!/]")
+# luqum reads "a!b" and "a/b" as words. In Lucene's classic query parser
+# (OpenSearch) an unescaped "!" is the NOT operator, so "a!b" means "a NOT b"
+# and "test!" is a syntax error; an unescaped "/" starts a regular expression,
+# so "10.1234/abcd" is a syntax error too.
+_NOT_IN_WORD = re.compile(r"(?<!\\)!")
+_INVALID_IN_WORD = re.compile(r"(?<!\\)/")
 
 
 def unescape(value: str) -> str:
@@ -66,9 +69,35 @@ class _Translator:
             return clauses[0]
         return {"dis_max": {"queries": clauses, "tie_breaker": self.tie_breaker}}
 
+    def _word_with_not(
+        self,
+        value: str,
+        bang: re.Match[str],
+        fields: Fields,
+        explicit: bool,
+        fuzzy: Any,
+    ) -> dict:
+        """``a!b``: ``a`` (in the word's fields) and NOT ``b`` (default fields).
+
+        As in Lucene's query parser, the field prefix applies to the first
+        term only; a ``!`` with nothing after it is a syntax error.
+        """
+        before, after = value[: bang.start()], value[bang.end() :]
+        if not after:
+            raise UnsupportedQueryError(
+                f"Failed to parse query: nothing after the NOT operator in [{value}]"
+            )
+        negated = self.word(after, self.default_fields, False)
+        if not before:
+            return {"bool": {"must_not": [negated]}}
+        positive = self.word(before, fields, explicit, fuzzy)
+        return {"bool": {"must": [positive], "must_not": [negated]}}
+
     def word(
         self, value: str, fields: Fields, explicit: bool, fuzzy: Any = None
     ) -> dict:
+        if (bang := _NOT_IN_WORD.search(value)) is not None:
+            return self._word_with_not(value, bang, fields, explicit, fuzzy)
         if _INVALID_IN_WORD.search(value):
             raise UnsupportedQueryError(
                 f"Failed to parse query: unescaped syntax character in [{value}]"

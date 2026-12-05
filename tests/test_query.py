@@ -271,3 +271,17 @@ def test_qs_escaped_syntax_characters() -> None:
 
 def test_qs_negation_only() -> None:
     assert _qs("-title:x")["bool"]["must"] == [{"match_all": {}}]
+
+
+def test_qs_not_operator_inside_word() -> None:
+    """Lucene reads an unescaped ``!`` as NOT: ``a!b`` is ``a NOT b``.
+
+    The field prefix applies to the first term; the negated term searches the
+    default fields. invenio-rdm-records' advanced search tests send
+    ``metadata.title:romans!%20sto.ry``.
+    """
+    dsl = _qs("ident:abc!def")
+    must, must_not = dsl["bool"]["must"], dsl["bool"]["must_not"]
+    assert must == [_qs("ident:abc")]
+    assert must_not == [_qs("def")]
+    assert _qs("!def") == {"bool": {"must_not": [_qs("def")]}}
