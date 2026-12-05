@@ -4,13 +4,70 @@ A search backend for Invenio/InvenioRDM v14 that uses PostgreSQL with the
 [ParadeDB](https://github.com/paradedb/paradedb) `pg_search` extension (BM25)
 instead of OpenSearch.
 
-**Status:** alpha (0.1.0). See [CHANGES.md](CHANGES.md) and [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md).
+**Status:** alpha (0.2.0). See [CHANGES.md](CHANGES.md) and [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md).
+
+> **Needs the invenio-search fork.** invenio-search selects search backends
+> through an interface that is not released yet (proposed upstream). Until it
+> is, install invenio-search from the fork
+> [front-matter/invenio-search](https://github.com/front-matter/invenio-search),
+> branch `feat/search-backends`. With upstream invenio-search 3.x, loading
+> the backend fails with `ModuleNotFoundError: invenio_search.backends`.
 
 ## Requirements
 
 - Python 3.11 or later
+- InvenioRDM v14 (invenio-base 2, invenio-db 2, Flask 3, SQLAlchemy 2)
+- invenio-search with the backend interface (see above)
 - PostgreSQL with the ParadeDB `pg_search` extension (0.27 or later; CI uses
-  `paradedb/paradedb:0.27.1-pg18`)
+  `paradedb/paradedb:0.27.1-pg18`), e.g. the `paradedb/paradedb` image or
+  ParadeDB Cloud
+
+No dependencies beyond those InvenioRDM v14 installs; structlog is optional.
+
+## Installation
+
+PyPI cannot express a dependency on a Git branch, so add the fork to the
+instance's own project. With uv, in the instance's `pyproject.toml`:
+
+```toml
+[project]
+dependencies = [
+  "invenio-app-rdm[opensearch2]~=14.0",
+  "invenio-search-paradedb>=0.2.0",
+]
+
+[tool.uv.sources]
+invenio-search = { git = "https://github.com/front-matter/invenio-search", branch = "feat/search-backends" }
+```
+
+With pip:
+
+```bash
+pip install invenio-search-paradedb \
+  "invenio-search[opensearch2] @ git+https://github.com/front-matter/invenio-search@feat/search-backends"
+```
+
+Then select the backend in `invenio.cfg` (or `INVENIO_SEARCH_BACKEND=paradedb`):
+
+```python
+SEARCH_BACKEND = "paradedb"
+```
+
+Search tables live in the application database (schema `search`) unless
+`SEARCH_PARADEDB_DATABASE_URI` points elsewhere; the database needs
+`pg_search` installed (`CREATE EXTENSION pg_search;`). Create the indices as
+with OpenSearch:
+
+```bash
+invenio index init
+invenio rdm-records custom-fields init
+invenio communities custom-fields init
+invenio rdm rebuild-all-indices
+```
+
+`invenio index check` reports the `pg_search` version. The `opensearch2`
+extras stay: InvenioRDM modules build queries with opensearch-dsl, client-side
+only; no OpenSearch server is needed.
 
 ## Development
 
