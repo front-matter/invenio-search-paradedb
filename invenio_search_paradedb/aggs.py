@@ -33,7 +33,7 @@ from sqlalchemy.exc import DBAPIError
 from ._logging import get_logger
 from .datemath import _apply, _round_down, parse_time_zone, resolve
 from .exceptions import UnsupportedQueryError
-from .mapping import FieldSpec, Kind
+from .mapping import RANGE_IRREGULAR, FieldSpec, Kind
 from .query import Params, normalize_keyword
 from .source import filter_source, source_params
 
@@ -64,7 +64,8 @@ METRIC_TYPES = {
 }
 _PUSHDOWN_SAVEPOINT = "paradedb_agg"
 
-# date_histogram on a date_range field: ParadeDB counts (start, end) pairs
+# date_histogram on a date_range field: ParadeDB counts the range starts and
+# ends per bucket (range aggregations over the buckets' boundaries)
 _RANGE_HISTOGRAM_PARAMS = {
     "field",
     "calendar_interval",
@@ -76,7 +77,8 @@ _RANGE_HISTOGRAM_PARAMS = {
     "extended_bounds",
     "order",
 }
-_PAIR_LIMIT = 10000  # distinct starts, and ends per start
+_RANGE_HISTOGRAM_UNITS = {"year", "quarter", "month"}
+_RANGE_HISTOGRAM_SPAN = (1900, 2100)  # years; dates outside go to SQL
 # a pushed-down result that is not complete; SQL evaluates the aggregation
 _INCOMPLETE: Any = object()
 
@@ -406,8 +408,9 @@ class Aggregator:
     def _range_histogram_pushable(self, agg: Agg, target: AggTarget) -> bool:
         """A ``date_histogram`` on a ``date_range`` field, without sub-aggs.
 
-        ParadeDB counts the documents per (start, end) pair of the range;
-        :meth:`_range_histogram` expands the pairs into buckets.
+        For calendar years, quarters and months ParadeDB counts the range
+        starts and ends per bucket; :meth:`_range_histogram` derives how many
+        ranges overlap each bucket.
         """
         spec = self._spec(target, agg.params.get("field", ""))
         if (
@@ -419,26 +422,14 @@ class Aggregator:
         ):
             return False
         try:
-            self._interval(agg)
+            kind, unit = self._interval(agg)
         except UnsupportedQueryError:
             return False
-        return True
+        return kind == "calendar" and unit in _RANGE_HISTOGRAM_UNITS
 
     def _tantivy(self, agg: Agg, target: AggTarget) -> dict[str, Any]:
         spec = self._spec(target, agg.params["field"])
         assert spec is not None
-        if agg.type == "date_histogram":  # on a date_range field
-            return {
-                "terms": {"field": f"{spec.index_field}.gte", "size": _PAIR_LIMIT},
-                "aggs": {
-                    "hi": {
-                        "terms": {
-                            "field": f"{spec.index_field}.lte",
-                            "size": _PAIR_LIMIT,
-                        }
-                    }
-                },
-            }
         p = {
             k: v
             for k, v in agg.params.items()
@@ -454,9 +445,11 @@ class Aggregator:
 
     def _push_down(self, aggs: list[Agg]) -> dict[str, Any]:
         target = self.targets[0]
-        specs = [json.dumps(self._tantivy(a, target)) for a in aggs]
+        bodies = [self._tantivy_bodies(a, target) for a in aggs]
         columns = ", ".join(
-            f"pdb.agg({self.params.bind(spec, 'jsonb')})" for spec in specs
+            f"pdb.agg({self.params.bind(json.dumps(body), 'jsonb')})"
+            for agg_bodies in bodies
+            for body in agg_bodies
         )
         # The savepoint, for a fallback to SQL if ParadeDB refuses, is set in
         # the same round trip; it needs no release before the commit.
@@ -467,10 +460,57 @@ class Aggregator:
             ),
             self.params.values,
         ).one()
-        return {
-            agg.name: self._fix_tantivy(agg, target, value)
-            for agg, value in zip(aggs, row, strict=True)
-        }
+        values = iter(row)
+        result = {}
+        for agg, agg_bodies in zip(aggs, bodies, strict=True):
+            if agg.type == "date_histogram":
+                parts = [next(values) for _ in agg_bodies]
+                result[agg.name] = self._range_histogram(agg, target, parts)
+            else:
+                result[agg.name] = self._fix_tantivy(agg, target, next(values))
+        return result
+
+    def _tantivy_bodies(self, agg: Agg, target: AggTarget) -> list[dict[str, Any]]:
+        """The ``pdb.agg`` bodies of an aggregation (one column each)."""
+        if agg.type != "date_histogram":
+            return [self._tantivy(agg, target)]
+        # A date_histogram on a date_range field: range starts and ends per
+        # bucket, and the documents whose ranges can't be paired.
+        spec = self._spec(target, agg.params["field"])
+        assert spec is not None
+        ranges = [
+            {
+                **({"from": _to_pdb(low)} if low is not None else {}),
+                **({"to": _to_pdb(high)} if high is not None else {}),
+            }
+            for low, high in self._range_boundaries(agg)
+        ]
+        field = spec.index_field
+        return [
+            {"range": {"field": f"{field}.gte", "ranges": ranges}},
+            {"range": {"field": f"{field}.lte", "ranges": ranges}},
+            {"value_count": {"field": f"{field}.{RANGE_IRREGULAR}"}},
+        ]
+
+    def _range_boundaries(
+        self, agg: Agg
+    ) -> list[tuple[datetime | None, datetime | None]]:
+        """Bucket intervals over the supported span, plus open ends."""
+        _, unit = self._interval(agg)
+        zone = parse_time_zone(agg.params.get("time_zone"))
+        first, last = _RANGE_HISTOGRAM_SPAN
+        sign, amount, u = _STEP[unit]  # type: ignore[index]
+        edges = []
+        k = datetime(first, 1, 1, tzinfo=zone)
+        end = datetime(last, 1, 1, tzinfo=zone)
+        while k <= end:
+            edges.append(k.astimezone(UTC))
+            k = _apply(k, sign, amount, u)
+        return [
+            (None, edges[0]),
+            *zip(edges, edges[1:], strict=False),
+            (edges[-1], None),
+        ]
 
     def _fix_tantivy(self, agg: Agg, target: AggTarget, value: dict[str, Any]) -> dict:
         """Turn a Tantivy result into OpenSearch's format."""
@@ -557,49 +597,47 @@ class Aggregator:
             return {"value": float(value.get("value") or 0.0)}
         return {"value": value.get("value")}
 
-    def _range_histogram(self, agg: Agg, spec: FieldSpec, value: dict) -> Any:
-        """Buckets of a range ``date_histogram`` from ParadeDB's pair counts.
+    def _range_histogram(
+        self, agg: Agg, target: AggTarget, values: list[dict[str, Any] | None]
+    ) -> Any:
+        """Buckets of a range ``date_histogram`` from start and end counts.
 
-        A document counts in every bucket its range overlaps, as in
-        :meth:`_range_field_keys`. Open ranges, and pairs beyond ParadeDB's
-        result size, leave the evaluation to SQL (:data:`_INCOMPLETE`).
+        A range overlaps bucket ``[b, next)`` if it starts before ``next``
+        and does not end before ``b``, so the bucket's count is the number of
+        ranges starting before ``next`` minus those ending before ``b``,
+        counting each document once, as :meth:`_range_field_keys` does. This
+        holds for one closed range per document (``gte <= lte`` is checked
+        at indexing); other documents, and dates outside the span, leave the
+        evaluation to SQL (:data:`_INCOMPLETE`).
         """
-        if value.get("sum_other_doc_count"):
+        starts_agg, ends_agg, irregular = values
+        if starts_agg is None or ends_agg is None:
+            return self._empty(agg)  # empty table
+        starts = [b["doc_count"] for b in starts_agg.get("buckets", [])]
+        ends = [b["doc_count"] for b in ends_agg.get("buckets", [])]
+        boundaries = self._range_boundaries(agg)
+        if (
+            len(starts) != len(boundaries)
+            or len(ends) != len(boundaries)
+            or int((irregular or {}).get("value") or 0)
+            or starts[0]
+            or starts[-1]
+            or ends[0]
+            or ends[-1]
+            or sum(starts) != sum(ends)
+        ):
             return _INCOMPLETE
-        counts: dict[datetime, int] = defaultdict(int)
-        for outer in value.get("buckets", []):
-            inner = outer.get("hi") or {}
-            pairs = inner.get("buckets", [])
-            if inner.get("sum_other_doc_count") or outer["doc_count"] != sum(
-                b["doc_count"] for b in pairs
-            ):
-                return _INCOMPLETE
-            for bucket in pairs:
-                if outer.get("key") is None and bucket.get("key") is None:
-                    continue  # documents without the field
-                if outer.get("key") is None or bucket.get("key") is None:
-                    return _INCOMPLETE  # open range
-                low, high = _from_pdb(outer["key"]), _from_pdb(bucket["key"])
-                for key in self._range_keys(agg, low, high):
-                    counts[key] += bucket["doc_count"]
-        buckets = sorted(counts.items())
+        buckets: list[tuple[datetime, int]] = []
+        started = ended = 0  # ranges starting before next, ending before b
+        for i in range(1, len(boundaries) - 1):
+            started += starts[i]
+            count = started - ended
+            ended += ends[i]
+            if count:
+                buckets.append((boundaries[i][0], count))  # type: ignore[arg-type]
+        spec = self._spec(target, agg.params["field"])
         kept = self._select_buckets(agg, {(): buckets} if buckets else {})
         return self._bucket_response(agg, spec, kept[()], (), {}, buckets)
-
-    def _range_keys(self, agg: Agg, low: datetime, high: datetime) -> list[datetime]:
-        """Keys of the histogram buckets that ``[low, high]`` overlaps."""
-        kind, unit = self._interval(agg)
-        zone = parse_time_zone(agg.params.get("time_zone"))
-        keys: list[datetime] = []
-        k = _trunc_floor(self, agg, low).astimezone(zone)
-        while k <= high and len(keys) < 100000:
-            keys.append(k.astimezone(UTC))
-            if kind == "calendar":
-                sign, amount, u = _STEP[unit]  # type: ignore[index]
-                k = _apply(k, sign, amount, u)
-            else:
-                k = k + timedelta(seconds=float(unit))
-        return keys
 
     # -- SQL engine: materialisation ----------------------------------------
 
@@ -1484,9 +1522,9 @@ def _date_fmt(fmt: str | None) -> str | None:
     return None
 
 
-def _from_pdb(value: int) -> datetime:
-    """A ParadeDB date (µs since 2000-01-01) as a UTC datetime."""
-    return datetime.fromtimestamp((value + _PG_EPOCH_US) / 1_000_000, UTC)
+def _to_pdb(moment: datetime) -> int:
+    """A datetime as a ParadeDB date value (µs since 2000-01-01)."""
+    return round(moment.timestamp() * 1_000_000) - _PG_EPOCH_US
 
 
 def _trunc_floor(aggregator: Aggregator, agg: Agg, moment: datetime) -> datetime:

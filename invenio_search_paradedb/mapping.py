@@ -47,6 +47,9 @@ KW_COLUMN = "f_kw"
 # PostgreSQL INDEX_MAX_KEYS (32) minus the key field and seq_no
 MAX_COLUMNS = 30
 SORT_FIELDS_SETTING = "sort_fields"  # index.paradedb.sort_fields
+# Marks documents with an open (one-sided) range or several ranges in a range
+# field, at <field>.irregular; their range bounds can't be counted as pairs.
+RANGE_IRREGULAR = "irregular"
 
 
 class Kind(enum.StrEnum):
@@ -235,6 +238,12 @@ class IndexLayout:
             if spec is None:
                 raise MapperParsingError(f"copy_to target [{target}] is not mapped")
             self._emit(spec, value, out)
+        kw = out.get(KW_COLUMN, {})
+        for spec in self.fields.values():
+            if spec.kind is Kind.RANGE and any(
+                len(kw.get(f"{spec.path}.{bound}", ())) > 1 for bound in ("gte", "lte")
+            ):
+                kw[f"{spec.path}.{RANGE_IRREGULAR}"] = [True]  # several ranges
         projections: dict[str, Any] = {
             column: {k: v[0] if len(v) == 1 else v for k, v in values.items()}
             for column, values in out.items()
@@ -305,19 +314,35 @@ class IndexLayout:
         if spec.kind is Kind.RANGE:
             if not isinstance(value, dict):
                 raise MapperParsingError(f"range field [{key}] needs an object")
+            bounds: dict[str, Any] = {}
             for bound, ops in (("gte", ("gte", "gt")), ("lte", ("lte", "lt"))):
                 raw = next((value[op] for op in ops if value.get(op) is not None), None)
                 if raw is None:
                     continue
                 if spec.type == "date_range":
-                    norm = normalize_date(raw, spec.date_format)
+                    bounds[bound] = normalize_date(raw, spec.date_format)
                 elif spec.type == "ip_range":
-                    norm = str(raw)
+                    bounds[bound] = str(raw)
                 else:
-                    norm = normalize_number(raw, spec.type.removesuffix("_range"))
-                out.setdefault(KW_COLUMN, {}).setdefault(f"{key}.{bound}", []).append(
-                    norm
-                )
+                    bounds[bound] = normalize_number(
+                        raw, spec.type.removesuffix("_range")
+                    )
+            if len(bounds) == 2 and spec.type != "ip_range":
+                low, high = bounds["gte"], bounds["lte"]
+                if spec.type == "date_range":
+                    low, high = datetime.fromisoformat(low), datetime.fromisoformat(
+                        high
+                    )
+                if low > high:
+                    raise MapperParsingError(
+                        f"min value ({bounds['gte']}) is greater than max value "
+                        f"({bounds['lte']}) in range field [{key}]"
+                    )
+            kw = out.setdefault(KW_COLUMN, {})
+            for bound, norm in bounds.items():
+                kw.setdefault(f"{key}.{bound}", []).append(norm)
+            if bounds and len(bounds) == 1:
+                kw[f"{key}.{RANGE_IRREGULAR}"] = [True]  # open range
             return
         if isinstance(value, (dict, list)):
             raise MapperParsingError(f"cannot index {type(value).__name__} in [{key}]")

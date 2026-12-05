@@ -577,7 +577,6 @@ RANGE_DOCS = {
     "c": {"p": {"gte": "2020-03-01", "lte": "2020-03-31"}},
     "d": {"p": {"gte": "2020-12-31T23:30:00", "lte": "2021-01-01T00:30:00"}},
     "e": {"other": "no range"},
-    "f": {"p": {"gte": "2022-05-01", "lte": "2021-01-01"}},  # empty range
 }
 RANGE_HISTOGRAMS = [
     {"calendar_interval": "year", "format": "yyyy", "min_doc_count": 0},
@@ -588,7 +587,7 @@ RANGE_HISTOGRAMS = [
         "time_zone": "Europe/Berlin",
         "order": {"_count": "desc"},
     },
-    {"fixed_interval": "30d"},
+    {"calendar_interval": "quarter", "min_doc_count": 0},
     {"calendar_interval": "year", "extended_bounds": {"min": "2017", "max": "2023"}},
 ]
 
@@ -638,12 +637,39 @@ def test_range_histogram_pushdown(ranges: ParadeDBClient, params: dict) -> None:
     assert not any(s.startswith("WITH m") for s in fast_sql)  # no SQL engine
 
 
-def test_range_histogram_open_range_uses_sql(ranges: ParadeDBClient) -> None:
-    ranges.index(index="r", id="g", body={"p": {"gte": "2018-01-01"}})
-    params = {"calendar_interval": "year", "extended_bounds": {"max": "2020"}}
+@pytest.mark.parametrize(
+    ("doc", "params"),
+    [
+        (  # open range
+            {"p": {"gte": "2018-01-01"}},
+            {"calendar_interval": "year", "extended_bounds": {"max": "2020"}},
+        ),
+        (
+            {"p": {"gte": "0900-01-01", "lte": "0901-01-01"}},
+            {"calendar_interval": "year"},
+        ),
+        (  # open ranges whose bound counts cancel out: caught by the marker
+            [{"p": {"gte": "2018-01-01"}}, {"p": {"lte": "2019-01-01"}}],
+            {"calendar_interval": "year"},
+        ),
+        (None, {"fixed_interval": "30d"}),  # not a calendar interval
+        (None, {"calendar_interval": "day"}),
+    ],
+)
+def test_range_histogram_falls_back_to_sql(
+    ranges: ParadeDBClient, doc: dict | list | None, params: dict
+) -> None:
+    """Results ParadeDB can't give exactly are computed by the SQL engine."""
+    docs = doc if isinstance(doc, list) else [doc] if doc else []
+    for i, body in enumerate(docs):
+        ranges.index(index="r", id=f"g{i}", body=body)
     fast_sql: list[str] = []
     fast = _range_aggs(ranges, params, True, fast_sql)
     assert fast == _range_aggs(ranges, params, False, [])
     assert any(s.startswith("WITH m") for s in fast_sql)
-    years = [b["key_as_string"][:4] for b in fast["h"]["buckets"]]
-    assert years[0] == "2018"
+
+
+def test_inverted_range_is_rejected(ranges: ParadeDBClient) -> None:
+    """Like OpenSearch, a range whose start is after its end is not indexed."""
+    with pytest.raises(RequestError, match="greater than max value"):
+        ranges.index(index="r", id="x", body={"p": {"gte": "2022", "lte": "2021"}})
