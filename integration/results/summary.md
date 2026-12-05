@@ -1,6 +1,6 @@
 # InvenioRDM v14 test suites on ParadeDB
 
-Updated 2026-12-05 18:44 UTC. Baseline: the same suite against OpenSearch 2.19 in the same environment.
+Updated 2026-12-05 19:07 UTC. Baseline: the same suite against OpenSearch 2.19 in the same environment.
 
 | Module | Tag | Tests | Passed | Failed | Errors | Skipped | Pass rate | Baseline pass rate |
 |---|---|---|---|---|---|---|---|---|
