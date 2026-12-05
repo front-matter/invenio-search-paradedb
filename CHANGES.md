@@ -1,5 +1,17 @@
 # Changes
 
+## 0.3.1 (2026-12-05)
+
+- Unsorted scans (`sort: ["_doc"]`, scroll, `helpers.scan`) return documents
+  in index order, the order they were written, as OpenSearch does, instead of
+  id order. InvenioRDM reads a record's versions this way and expects them in
+  publication order (invenio-rdm-records' `test_invalidate_versions_pid` was
+  flaky). The `_doc` sort values are now `[index, seq_no]`; a scroll started
+  with an earlier version ends with a 400 error.
+- An unescaped `!` inside a `query_string` word is the NOT operator, as in
+  OpenSearch: `title:a!b` means `title:a NOT b`. It was rejected with 400;
+  only a trailing `!` is a syntax error.
+
 ## 0.3.0 (2026-12-05)
 
 - Breaking: requires `pg_search` 0.27.1 or later.
