@@ -1,9 +1,18 @@
 """Compile the OpenSearch query DSL to ParadeDB queries for one index table.
 
-A compiled query is a :class:`Node`: an optional ParadeDB query expression
-(``paradedb.searchqueryinput``, matched with ``id @@@ …`` and scored) and an
+A compiled query is a :class:`Node`: an optional ParadeDB part and an
 optional plain SQL predicate on the projection columns, which must both hold.
 ParadeDB evaluates such predicates as heap filters inside its scan.
+
+The ParadeDB part uses pg_search's query syntax with ``@@@`` and ``pdb.*``
+functions on the projection fields, e.g.
+``(t."f_kw" ->> 'metadata.type') @@@ pdb.term('article')``. ``bool`` queries
+are SQL ``AND``/``OR``/``NOT`` of such predicates, which ParadeDB plans as one
+scored query. The constructs this syntax has no equivalent for (``dis_max``,
+``constant_score`` and boosts of compound queries, ``should`` clauses beside
+``must``, ``minimum_should_match`` above 1) are ``paradedb.*`` query trees;
+every node also has this tree form (``paradedb.to_search_query_input`` wraps a
+``pdb`` query), so that it can be nested in them.
 
 Queries without a ParadeDB equivalent use SQL predicates: wildcards and
 regular expressions (other than prefixes), ranges on keywords and
@@ -12,8 +21,7 @@ matching. Inside ``should`` and ``must_not`` clauses such predicates turn the
 surrounding clause into SQL, which keeps results correct but drops their
 contribution to the score.
 
-All values are bound parameters; field paths are bound as well, except in
-``parse_with_field`` where they are escaped for the ParadeDB query parser.
+All values and field paths are bound parameters.
 """
 
 import fnmatch
@@ -36,13 +44,7 @@ from .mapping import FieldSpec, IndexLayout, Kind, normalize_boolean, normalize_
 log = get_logger()
 
 _INT_TYPES = {"long", "integer", "short", "byte", "unsigned_long"}
-_FIELD_ESCAPE = re.compile(r'([\s:\\()\[\]{}^"~*?+!/-])')
 _TERMS_LIMIT = 65536  # OpenSearch's index.max_terms_count
-
-
-def _escape_field(path: str) -> str:
-    """Escape a field path for ParadeDB's query parser (``parse_with_field``)."""
-    return _FIELD_ESCAPE.sub(r"\\\1", path)
 
 
 def fold(text: str) -> str:
@@ -53,7 +55,7 @@ def fold(text: str) -> str:
 
 
 def tokenizer_json(tok: Tokenizer) -> dict[str, Any]:
-    """The tokenizer as JSON for ``paradedb.match(…, tokenizer => …)``."""
+    """The tokenizer as JSON for ``pdb.match(…, tokenizer => …)``."""
     kind = {"simple": "default", "literal": "raw"}.get(tok.kind, tok.kind)
     result: dict[str, Any] = {"type": kind}
     if kind == "unicode_words":
@@ -175,29 +177,79 @@ class Params:
 
 
 @dataclass(frozen=True)
+class Leaf:
+    """A query on one field: ``column @@@ query``.
+
+    :param column: SQL of the indexed value, e.g. ``t."f_kw" ->> 'path'``.
+    :param field: SQL of the ParadeDB field name, e.g. ``'f_kw.path'``.
+    :param query: SQL of the ``pdb.query``.
+    """
+
+    column: str
+    field: str
+    query: str
+
+    def node(self) -> "Node":
+        """The leaf as a node: predicate and query tree form."""
+        return Node(
+            pdb=f"paradedb.to_search_query_input({self.field}, {self.query})",
+            pred=f"({self.column}) @@@ {self.query}",
+            leaf=self,
+        )
+
+    def cast(self, modifier: str) -> "Node":
+        """The leaf with its query cast, e.g. ``pdb.boost(2)``."""
+        query = f"(({self.query})::{modifier})::pdb.query"
+        return Leaf(self.column, self.field, query).node()
+
+
+@dataclass(frozen=True)
 class Node:
-    """A compiled query: ParadeDB expression AND SQL predicate."""
+    """A compiled query: ParadeDB part AND SQL predicate.
+
+    :param pdb: The ParadeDB part as a query tree
+        (``paradedb.searchqueryinput``), matched with ``t.id @@@ …``.
+    :param sql: A plain SQL predicate (heap filter).
+    :param pred: The ParadeDB part as SQL predicate in pg_search's query
+        syntax; preferred over ``pdb`` where set.
+    :param leaf: Set for single-field queries, whose boosts and constant
+        scores are casts of the ``pdb`` query.
+    """
 
     pdb: str | None = None
     sql: str | None = None
+    pred: str | None = None
+    leaf: Leaf | None = None
 
     @property
     def is_pdb(self) -> bool:
         """Whether the query is a pure ParadeDB query (fully scored)."""
         return self.sql is None and self.pdb is not None
 
+    def pdb_predicate(self) -> str | None:
+        """The ParadeDB part as SQL predicate."""
+        if self.pred is not None:
+            return self.pred
+        return None if self.pdb is None else f"(t.id @@@ {self.pdb})"
+
     def predicate(self) -> str:
         """The query as one SQL predicate."""
         parts = []
-        if self.pdb is not None:
-            parts.append(f"(t.id @@@ {self.pdb})")
+        if (pdb := self.pdb_predicate()) is not None:
+            parts.append(f"({pdb})")
         if self.sql is not None:
             parts.append(f"({self.sql})")
         return " AND ".join(parts) or "TRUE"
 
+    def with_all(self) -> "Node":
+        """The node with a ParadeDB part (``ALL`` if it has none)."""
+        if self.pdb is not None:
+            return self
+        return Node(pdb=ALL.pdb, sql=self.sql, pred=ALL.pred)
 
-ALL = Node(pdb="paradedb.all()")
-NONE = Node(pdb="paradedb.empty()")
+
+ALL = Leaf("t.id", "'id'", "pdb.all()").node()
+NONE = Leaf("t.id", "'id'", "pdb.empty()").node()
 
 
 def _array(items: list[str]) -> str:
@@ -258,6 +310,16 @@ class QueryCompiler:
     def _field_arg(self, spec: FieldSpec, suffix: str = "") -> str:
         return self.bind(f"{spec.index_field}{suffix}")
 
+    def _leaf(self, spec: FieldSpec, query: str, suffix: str = "") -> Node:
+        """``query`` (a ``pdb.query``) on a projected field."""
+        column = f't."{spec.column}" ->> {self.bind(spec.path + suffix)}'
+        return Leaf(column, self._field_arg(spec, suffix), query).node()
+
+    @staticmethod
+    def _id_leaf(query: str) -> Node:
+        """``query`` on the document id (the key field)."""
+        return Leaf("t.id", "'id'", query).node()
+
     def _values_sql(self, spec: FieldSpec, path: str | None = None) -> str:
         """``jsonb_array_elements`` over a field's projected value(s)."""
         col = f't."{spec.column}"'
@@ -280,6 +342,8 @@ class QueryCompiler:
     def _boost(self, node: Node, boost: Any) -> Node:
         if boost is None or float(boost) == 1.0 or node.pdb is None:
             return node
+        if node.leaf is not None and node.sql is None:
+            return node.leaf.cast(f"pdb.boost({float(boost)})")
         return Node(pdb=f"paradedb.boost({float(boost)}, {node.pdb})", sql=node.sql)
 
     @staticmethod
@@ -333,10 +397,11 @@ class QueryCompiler:
 
     def q_constant_score(self, body: dict[str, Any]) -> Node:
         """``constant_score``: the filter, scored with ``boost``."""
-        inner = self.compile(body.get("filter"))
+        inner = self.compile(body.get("filter")).with_all()
         score = float(body.get("boost", 1.0))
-        pdb = f"paradedb.const_score({score}, {inner.pdb or 'paradedb.all()'})"
-        return Node(pdb=pdb, sql=inner.sql)
+        if inner.leaf is not None and inner.sql is None:
+            return inner.leaf.cast(f"pdb.const({score})")
+        return Node(pdb=f"paradedb.const_score({score}, {inner.pdb})", sql=inner.sql)
 
     def q_dis_max(self, body: dict[str, Any]) -> Node:
         """``dis_max``: best clause plus ``tie_breaker`` × the others."""
@@ -476,7 +541,7 @@ class QueryCompiler:
         distance: int | None,
         conjunction: bool,
     ) -> Node:
-        args = [self._field_arg(spec), self.bind(text)]
+        args = [self.bind(text)]
         if search != spec.tokenizer:
             args.append(
                 f"tokenizer => {self.bind(json.dumps(tokenizer_json(search)), 'jsonb')}"
@@ -485,7 +550,7 @@ class QueryCompiler:
             args.append(f"distance => {int(distance)}")
         if conjunction:
             args.append("conjunction_mode => true")
-        return Node(pdb=f"paradedb.match({', '.join(args)})")
+        return self._leaf(spec, f"pdb.match({', '.join(args)})")
 
     def q_match_phrase(self, body: dict[str, Any]) -> Node:
         """``match_phrase`` (with ``slop``)."""
@@ -500,10 +565,10 @@ class QueryCompiler:
         """A phrase query on one field."""
         if spec.kind is not Kind.TEXT:
             return self.term_value(spec, query, lenient=True)
-        text = _to_text(query).replace("\\", "\\\\").replace('"', '\\"')
-        qs = f'"{text}"' + (f"~{slop}" if slop else "")
-        field_arg = self.bind(_escape_field(spec.index_field))
-        return Node(pdb=f"paradedb.parse_with_field({field_arg}, {self.bind(qs)})")
+        phrase = f"pdb.phrase({self.bind(_to_text(query))})"
+        if slop:
+            phrase = f"({phrase}::pdb.slop({int(slop)}))::pdb.query"
+        return self._leaf(spec, phrase)
 
     def q_match_phrase_prefix(self, body: dict[str, Any]) -> Node:
         """``match_phrase_prefix``: a phrase whose last word is a prefix."""
@@ -522,8 +587,7 @@ class QueryCompiler:
         words = simple_tokens(_to_text(query), spec.search_tokenizer)
         if not words:
             return NONE
-        array = self.bind(words, "text[]")
-        return Node(pdb=f"paradedb.phrase_prefix({self._field_arg(spec)}, {array})")
+        return self._leaf(spec, f"pdb.phrase_prefix({self.bind(words, 'text[]')})")
 
     def q_match_bool_prefix(self, body: dict[str, Any]) -> Node:
         """``match_bool_prefix``: words as terms, the last one as prefix."""
@@ -548,9 +612,7 @@ class QueryCompiler:
             for w in words[:-1]
         ]
         last = self.bind([words[-1]], "text[]")
-        nodes.append(
-            Node(pdb=f"paradedb.phrase_prefix({self._field_arg(spec)}, {last})")
-        )
+        nodes.append(self._leaf(spec, f"pdb.phrase_prefix({last})"))
         operator = str(opts.get("operator", "or")).lower()
         if operator == "and":
             return combine(nodes, [], [], [], 0)
@@ -666,7 +728,7 @@ class QueryCompiler:
     def _special_term(self, name: str, value: Any, default: Node) -> Node:
         """``_id`` and ``_index`` pseudo-fields."""
         if name == "_id":
-            return Node(pdb=f"paradedb.term('id', {self.bind(_to_text(value))})")
+            return self._id_leaf(f"pdb.term({self.bind(_to_text(value))})")
         if name == "_index":
             return ALL if _to_text(value) == self.index_name else NONE
         return default
@@ -692,17 +754,17 @@ class QueryCompiler:
             match spec.kind:
                 case Kind.KEYWORD:
                     v = self.bind(normalize_keyword(spec, value))
-                    return Node(pdb=f"paradedb.term({self._field_arg(spec)}, {v})")
+                    return self._leaf(spec, f"pdb.term({v})")
                 case Kind.TEXT:
                     v = self.bind(_to_text(value))
-                    return Node(pdb=f"paradedb.term({self._field_arg(spec)}, {v})")
+                    return self._leaf(spec, f"pdb.term({v})")
                 case Kind.NUMBER:
                     number = normalize_number(value, "double")
                     if spec.type in _INT_TYPES:
                         if number != int(number):
                             return NONE
                         v = self.bind(int(number), "bigint")
-                        return Node(pdb=f"paradedb.term({self._field_arg(spec)}, {v})")
+                        return self._leaf(spec, f"pdb.term({v})")
                     v = self.bind(str(number), "numeric")
                     return self._exists_value(spec, f"(x #>> '{{}}')::numeric = {v}")
                 case Kind.DATE:
@@ -710,10 +772,10 @@ class QueryCompiler:
                         resolve(value, self.now, date_format=spec.date_format)
                     )
                     v = self.bind(moment, "timestamptz")
-                    return Node(pdb=f"paradedb.term({self._field_arg(spec)}, {v})")
+                    return self._leaf(spec, f"pdb.term({v})")
                 case Kind.BOOLEAN:
                     v = self.bind(normalize_boolean(value), "boolean")
-                    return Node(pdb=f"paradedb.term({self._field_arg(spec)}, {v})")
+                    return self._leaf(spec, f"pdb.term({v})")
                 case Kind.RANGE:
                     return self._range_field(
                         spec, {"gte": value, "lte": value}, "intersects"
@@ -741,7 +803,7 @@ class QueryCompiler:
         if name == "_id":
             array = self.bind([_to_text(v) for v in values], "text[]")
             return self._boost(
-                Node(pdb=f"paradedb.term_set('id', {array})"), body.get("boost")
+                self._id_leaf(f"pdb.term_set({array})"), body.get("boost")
             )
         if spec is None:
             return NONE
@@ -751,7 +813,7 @@ class QueryCompiler:
                 for v in values
             ]
             array = self.bind(texts, "text[]")
-            node = Node(pdb=f"paradedb.term_set({self._field_arg(spec)}, {array})")
+            node = self._leaf(spec, f"pdb.term_set({array})")
         elif spec.kind is Kind.NUMBER and spec.type in _INT_TYPES:
             ints = [
                 int(n)
@@ -761,7 +823,7 @@ class QueryCompiler:
             if not ints:
                 return NONE
             array = self.bind(ints, "bigint[]")
-            node = Node(pdb=f"paradedb.term_set({self._field_arg(spec)}, {array})")
+            node = self._leaf(spec, f"pdb.term_set({array})")
         else:
             node = combine([], [], [self.term_value(spec, v) for v in values], [], 1)
         return self._boost(node, body.get("boost"))
@@ -771,7 +833,7 @@ class QueryCompiler:
         values = [_to_text(v) for v in body.get("values", [])]
         if not values:
             return NONE
-        return Node(pdb=f"paradedb.term_set('id', {self.bind(values, 'text[]')})")
+        return self._id_leaf(f"pdb.term_set({self.bind(values, 'text[]')})")
 
     def q_exists(self, body: dict[str, Any]) -> Node:
         """``exists``: the field (or any field of an object) has a value."""
@@ -794,14 +856,14 @@ class QueryCompiler:
                 [],
                 [],
                 [
-                    Node(pdb=f"paradedb.exists({self._field_arg(spec, '.gte')})"),
-                    Node(pdb=f"paradedb.exists({self._field_arg(spec, '.lte')})"),
+                    self._leaf(spec, "pdb.exists()", ".gte"),
+                    self._leaf(spec, "pdb.exists()", ".lte"),
                 ],
                 [],
                 1,
             )
         if spec.tokenizer.kind in ("literal", "literal_normalized"):
-            return Node(pdb=f"paradedb.exists({self._field_arg(spec)})")
+            return self._leaf(spec, "pdb.exists()")
         # only fast (literal) JSON fields support exists queries
         return Node(sql=f't."{spec.column}" ? {self.bind(spec.path)}')
 
@@ -871,7 +933,7 @@ class QueryCompiler:
             f"tstzrange({self.bind(lower, 'timestamptz')}, "
             f"{self.bind(upper, 'timestamptz')}, {self.bind(flags)})"
         )
-        return Node(pdb=f"paradedb.range({self._field_arg(spec)}, {rng})")
+        return self._leaf(spec, f"pdb.range({rng})")
 
     def _number_range(self, spec: FieldSpec, bounds: dict[str, Any]) -> Node:
         nums = {k: normalize_number(v, "double") for k, v in bounds.items()}
@@ -891,7 +953,7 @@ class QueryCompiler:
                 f"int8range({self.bind(lower, 'bigint')}, "
                 f"{self.bind(upper, 'bigint')}, '[]')"
             )
-            return Node(pdb=f"paradedb.range({self._field_arg(spec)}, {rng})")
+            return self._leaf(spec, f"pdb.range({rng})")
         ops = {"gte": ">=", "gt": ">", "lte": "<=", "lt": "<"}
         conditions = [
             f"(x #>> '{{}}')::numeric {ops[k]} {self.bind(str(v), 'numeric')}"
@@ -918,20 +980,18 @@ class QueryCompiler:
         if spec.type != "date_range":
             return self.unsupported(f"range query on {spec.type}")
         lower, upper, flags = self._date_bounds(bounds, opts or {}, spec.date_format)
-        field_lo = self._field_arg(spec, ".gte")
-        field_hi = self._field_arg(spec, ".lte")
+        field_lo, field_hi = ".gte", ".lte"
 
         def cmp(
-            field_arg: str, low: str | None, high: str | None, missing_ok: bool
+            suffix: str, low: str | None, high: str | None, missing_ok: bool
         ) -> Node:
             if low is None and high is None:
                 return ALL
             lo, hi = self.bind(low, "timestamptz"), self.bind(high, "timestamptz")
-            rng = f"paradedb.range({field_arg}, tstzrange({lo}, {hi}, '[]'))"
-            node = Node(pdb=rng)
+            node = self._leaf(spec, f"pdb.range(tstzrange({lo}, {hi}, '[]'))", suffix)
             if not missing_ok:
                 return node
-            missing = Node(pdb=f"paradedb.exists({field_arg})")
+            missing = self._leaf(spec, "pdb.exists()", suffix)
             return combine([], [], [node, combine([ALL], [], [], [missing], 0)], [], 1)
 
         # documents without the field never match
@@ -977,15 +1037,10 @@ class QueryCompiler:
                     else value
                 )
             ]
-            return Node(
-                pdb=f"paradedb.phrase_prefix({self._field_arg(spec)}, "
-                f"{self.bind(words, 'text[]')})"
-            )
+            return self._leaf(spec, f"pdb.phrase_prefix({self.bind(words, 'text[]')})")
         if spec.kind is Kind.KEYWORD:
             v = self.bind(normalize_keyword(spec, value))
-            return Node(
-                pdb=f"paradedb.fuzzy_term({self._field_arg(spec)}, {v}, 0, true, true)"
-            )
+            return self._leaf(spec, f"pdb.fuzzy_term({v}, 0, true, true)")
         return NONE
 
     def q_wildcard(self, body: dict[str, Any]) -> Node:
@@ -1063,9 +1118,10 @@ class QueryCompiler:
         else:
             return self.term_value(spec, value, lenient=True)
         transpositions = "true" if opts.get("transpositions", True) else "false"
-        node = Node(
-            pdb=f"paradedb.fuzzy_term({self._field_arg(spec)}, {self.bind(value)}, "
-            f"{int(distance)}, {transpositions}, false)"
+        node = self._leaf(
+            spec,
+            f"pdb.fuzzy_term({self.bind(value)}, {int(distance)}, "
+            f"{transpositions}, false)",
         )
         return self._boost(node, opts.get("boost"))
 
@@ -1108,8 +1164,10 @@ def combine(
         else:
             sql.append(f"NOT ({n.predicate()})")
 
+    if not (must or filters or should or must_not or sql):
+        return ALL
     if not pdb_must and not pdb_should and (pdb_must_not or not sql):
-        pdb_must = ["paradedb.all()"]
+        pdb_must = [ALL.pdb]  # type: ignore[list-item]
     if pdb_should and not pdb_must and required_should == 0:
         # all should clauses optional: match everything, score by should
         pdb_must = ["paradedb.const_score(0, paradedb.all())"]
@@ -1137,7 +1195,56 @@ def combine(
         if pdb_should and (required_should > 1 or (required_should and pdb_must)):
             args.append(f"minimum_should_match => {int(required_should)}")
         pdb = f"paradedb.boolean({', '.join(args)})"
-    return Node(pdb=pdb, sql=" AND ".join(f"({s})" for s in sql) if sql else None)
+    node_sql = " AND ".join(f"({s})" for s in sql) if sql else None
+    pred = _bool_predicate(must, filters, should, must_not, required_should, pdb)
+    leaf = None
+    single = [n for n in must + filters + should + must_not if n.pdb is not None]
+    if len(single) == 1 and single[0].pdb == pdb and single[0] in must + should:
+        leaf, pred = single[0].leaf, single[0].pred  # the clause itself
+    return Node(pdb=pdb, sql=node_sql, pred=pred, leaf=leaf)
+
+
+def _zero_score(node: Node) -> str:
+    """A ``filter`` clause: matches like ``node``, adds nothing to the score."""
+    if node.leaf is not None:
+        return node.leaf.cast("pdb.const(0)").pred  # type: ignore[return-value]
+    return f"t.id @@@ paradedb.const_score(0, {node.pdb})"
+
+
+def _bool_predicate(
+    must: list[Node],
+    filters: list[Node],
+    should: list[Node],
+    must_not: list[Node],
+    required_should: int,
+    pdb: str | None,
+) -> str | None:
+    """The ParadeDB part of a ``bool`` as SQL ``AND``/``NOT`` or ``OR``.
+
+    Only where SQL logic means the same as the ``paradedb.boolean`` tree,
+    scores included: ``must`` (scored), ``filter`` (score 0) and
+    ``must_not`` clauses, or ``should`` clauses alone of which one must
+    match. Otherwise ``None``: the tree form is used.
+    """
+    if pdb is None:
+        return None
+    clauses = [n for n in must + filters + should + must_not if n.pdb is not None]
+    if any(n.pdb_predicate() is None for n in clauses):
+        return None
+    if not should:
+        positive = [n.pdb_predicate() for n in must if n.pdb is not None]
+        positive += [_zero_score(n) for n in filters if n.pdb is not None]
+        negative = [f"NOT ({n.pdb_predicate()})" for n in must_not if n.is_pdb]
+        if not positive:
+            positive = [ALL.pred]  # type: ignore[list-item]
+        return " AND ".join(f"({p})" for p in positive + negative)
+    if (
+        not (must or filters or must_not)
+        and required_should == 1
+        and all(n.is_pdb for n in should)
+    ):
+        return " OR ".join(f"({n.pdb_predicate()})" for n in should)
+    return None
 
 
 def _at_least(nodes: list[Node], required: int) -> str:

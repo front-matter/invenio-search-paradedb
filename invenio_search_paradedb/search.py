@@ -27,7 +27,7 @@ from .ddl import SCROLLS_TABLE
 from .exceptions import MapperParsingError, UnsupportedQueryError
 from .mapping import IndexLayout, Kind
 from .percolate import Percolator, contains_percolate
-from .query import ALL, Node, Params, QueryCompiler, combine
+from .query import Params, QueryCompiler, combine
 from .responses import search_error
 from .source import filter_source, source_params
 
@@ -261,14 +261,13 @@ class Searcher:
             if extra:
                 node = combine([node], extra, [], [], 0)
             # aggregations see the query, but not the post_filter
-            agg_node = node if node.pdb is not None else Node(pdb=ALL.pdb, sql=node.sql)
+            agg_node = node.with_all()
             agg_targets.append(
                 (ordinal, target, compiler, agg_node.predicate(), agg_node.sql is None)
             )
             if post is not None:
                 node = combine([node], [post], [], [], 0)
-            if node.pdb is None:
-                node = Node(pdb=ALL.pdb, sql=node.sql)
+            node = node.with_all()
             # OpenSearch fails only the shards (indices) without a mapping for
             # a sort field and returns the others' hits; aliases often span
             # several mapping versions (e.g. rdmrecords v2-v7).
@@ -304,7 +303,7 @@ class Searcher:
                 "t.version",
                 "t.seq_no",
                 "t.doc",
-                "paradedb.score(t.id) AS _score",
+                "pdb.score(t.id) AS _score",
             ]
             columns += [
                 f"({expr})::{resolved[i]} AS k{i}" for i, (expr, _) in enumerate(keys)
@@ -323,7 +322,7 @@ class Searcher:
     ) -> tuple[str, str | None]:
         """SQL expression (and its type) for a sort key in one table."""
         if key.field == "_score":
-            return "paradedb.score(t.id)", "real"
+            return "pdb.score(t.id)", "real"
         if key.field == "_doc":
             return "0", "integer"  # index order: ties are broken by _ord, id
         if key.field == "_id":
@@ -511,7 +510,7 @@ class Searcher:
         total = None
         if count is not False:
             # count(*) stops early when only a capped total is wanted
-            columns = "paradedb.score(t.id) AS _score" if min_score is not None else "1"
+            columns = "pdb.score(t.id) AS _score" if min_score is not None else "1"
             count_union = " UNION ALL ".join(
                 f"(SELECT {columns} {c})" for c in plan.counts
             )
@@ -1083,8 +1082,7 @@ class Searcher:
                     node = compiler.compile(body.get("query"))
                 except (UnsupportedQueryError, MapperParsingError) as exc:
                     raise search_error(400, "query_shard_exception", str(exc)) from exc
-                if node.pdb is None:
-                    node = Node(pdb=ALL.pdb, sql=node.sql)
+                node = node.with_all()
                 table = self.catalog.table(target.record.table_name)
                 result = conn.execute(
                     text(

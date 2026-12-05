@@ -112,7 +112,8 @@ def test_combine_simplifies() -> None:
     assert combine([term], [], [], [], 0) == term
     assert combine([], [], [term], [], 1) == term
     only_not = combine([], [], [], [term], 0)
-    assert only_not.pdb.startswith("paradedb.boolean(must => ARRAY[paradedb.all()]")
+    assert only_not.pdb.startswith(f"paradedb.boolean(must => ARRAY[{ALL.pdb}]")
+    assert only_not.pred == f"({ALL.pred}) AND (NOT ((t.id @@@ {term.pdb})))"
     assert combine([], [], [], [], 0) == ALL
 
 

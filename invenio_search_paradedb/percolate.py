@@ -131,9 +131,9 @@ class Percolator:
         stored = self.conn.execute(
             text(
                 f"SELECT t.id, t.doc #> CAST(:path AS text[]) AS q FROM {table} AS t "
-                f"WHERE t.id @@@ paradedb.exists(:marker)"
+                f'WHERE (t."{spec.column}" ->> :marker) @@@ pdb.exists()'
             ),
-            {"path": spec.path.split("."), "marker": spec.index_field},
+            {"path": spec.path.split("."), "marker": spec.path},
         ).all()
         if not stored or not documents:
             return {}

@@ -693,7 +693,7 @@ class Aggregator:
                     f't."{spec.column}" -> {self.params.bind(path)} AS {column}'
                 )
             if self._need_score:
-                columns.append("paradedb.score(t.id) AS _score")
+                columns.append("pdb.score(t.id) AS _score")
             selects.append(
                 f"SELECT {', '.join(columns)} FROM {target.table} AS t "
                 f"WHERE {target.where}"
