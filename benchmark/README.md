@@ -13,7 +13,7 @@ uv run python benchmark/bench.py --docs 100000 --load     # index, then search
 uv run python benchmark/bench.py --docs 100000            # search only
 ```
 
-## Results (2026-12-05, invenio-search-paradedb 0.2.0+)
+## Results (2026-12-05, invenio-search-paradedb 0.2.1)
 
 100,000 records; median / 95th percentile of 20 runs, in milliseconds,
 measured end to end from the Python client.

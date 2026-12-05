@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.2.1 (2026-12-05)
 
 - The publication date facet (`date_histogram` on a `date_range` field, by
   year, quarter or month) is counted by ParadeDB from the range starts and
