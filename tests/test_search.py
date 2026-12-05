@@ -637,3 +637,26 @@ def test_sort_on_field_mapped_in_some_indices(client: ParadeDBClient) -> None:
     assert [h["_id"] for h in hits] == ["b", "a", "c"]
     with pytest.raises(RequestError):  # mapped nowhere
         client.search(index="all", body={"sort": [{"nope": "desc"}]})
+
+
+def test_alias_with_empty_indices(client: ParadeDBClient) -> None:
+    """Empty indices behind an alias are skipped, as RDM's v2-v7 records alias."""
+    mapping = {"mappings": {"properties": {"t": {"type": "keyword"}}}}
+    for name in ("e-1", "e-2", "e-3"):
+        client.indices.create(index=name, body=mapping)
+    client.indices.put_alias(index="e-*", name="e")
+    body = {"aggs": {"t": {"terms": {"field": "t"}}}}
+
+    empty = client.search(index="e", body=body)
+    assert empty["hits"]["total"]["value"] == 0
+    assert empty["aggregations"]["t"]["buckets"] == []
+
+    client.index(index="e-3", id="a", body={"t": "x"}, refresh=True)
+    client.index(index="e-3", id="b", body={"t": "y"}, refresh=True)
+    client.index(index="e-3", id="c", body={"t": "x"}, refresh=True)
+    response = client.search(index="e", body=body)
+    assert {h["_index"] for h in response["hits"]["hits"]} == {"e-3"}
+    assert response["aggregations"]["t"]["buckets"] == [
+        {"key": "x", "doc_count": 2},
+        {"key": "y", "doc_count": 1},
+    ]

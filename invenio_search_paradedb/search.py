@@ -186,7 +186,26 @@ class Searcher:
                     result[a.index_name].filters.append(a.filter)
         for name in unfiltered:
             result[name].filters = []
-        return list(result.values())
+        return self._without_empty(conn, list(result.values()))
+
+    def _without_empty(self, conn: Connection, targets: list[_Target]) -> list[_Target]:
+        """Drop indices without documents from a multi-index search.
+
+        Aliases often span several mapping versions of which only the newest
+        holds documents (RDM's records alias: v2-v7). Empty indices add no
+        hits or buckets, but searching several tables forces a UNION (no
+        top-k scan) and SQL aggregations (no ParadeDB pushdown).
+        """
+        if len(targets) < 2:
+            return targets
+        checks = " UNION ALL ".join(
+            f"(SELECT {i} AS i WHERE EXISTS "
+            f"(SELECT 1 FROM {self.catalog.table(t.record.table_name)}))"
+            for i, t in enumerate(targets)
+        )
+        filled = {row.i for row in conn.execute(text(checks))}
+        # keep one index if all are empty, for mappings and empty aggregations
+        return [t for i, t in enumerate(targets) if i in filled] or targets[:1]
 
     # -- compilation -------------------------------------------------------
 
