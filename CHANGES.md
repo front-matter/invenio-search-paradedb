@@ -23,6 +23,7 @@ the backend interface of the invenio-search fork
 - `percolate` queries for invenio-oaiserver's OAI-PMH sets.
 - Opt-in `SEARCH_PARADEDB_UPDATE_EXTENSION` updates `pg_search` in the
   database at startup after the server was upgraded.
+- Requires `pg_search` 0.27.0 or later.
 - Python 3.11+; structlog is optional (extra `structlog`).
 
 Known limitations: see the "Not supported" notes in DEVELOPMENT_PLAN.md

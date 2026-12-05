@@ -35,7 +35,7 @@ def ensure_extension(conn: Connection, min_version: str, create: bool = False) -
     """Verify ``pg_search`` is installed and recent enough.
 
     :param conn: An open SQLAlchemy connection.
-    :param min_version: Minimum acceptable version, e.g. ``"0.25.0"``.
+    :param min_version: Minimum acceptable version, e.g. ``"0.27.0"``.
     :param create: Run ``CREATE EXTENSION IF NOT EXISTS pg_search`` first.
         Requires sufficient privileges.
     :returns: The installed version string.

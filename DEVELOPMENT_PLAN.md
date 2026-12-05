@@ -389,4 +389,4 @@ install without the backend interface.
 | invenio-search[opensearch2] | >=3.1.3,<4 (later: fork with backends) | Extension, CLI, `dsl` query builder |
 | luqum | >=1.0 | Lucene query parser for `query_string`; invenio-records-resources depends on it too |
 | structlog (optional extra `structlog`) | >=25.1 | Structured logging. InvenioRDM v14 doesn't ship it, so it's optional; the default is the standard-library logger `invenio_search_paradedb` |
-| ParadeDB (server) | pg_search >=0.25, PostgreSQL 17/18 | BM25 search in Postgres |
+| ParadeDB (server) | pg_search >=0.27, PostgreSQL 17/18 | BM25 search in Postgres |

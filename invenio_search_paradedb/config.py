@@ -15,7 +15,7 @@ at a separate ParadeDB instance (e.g. a read replica).
 SEARCH_PARADEDB_SCHEMA: str = "search"
 """PostgreSQL schema holding the per-index document tables and alias registry."""
 
-SEARCH_PARADEDB_MIN_EXTENSION_VERSION: str = "0.25.0"
+SEARCH_PARADEDB_MIN_EXTENSION_VERSION: str = "0.27.0"
 """Minimum supported ``pg_search`` extension version."""
 
 SEARCH_PARADEDB_STRICT_QUERIES: bool = True
