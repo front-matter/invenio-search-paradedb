@@ -88,6 +88,8 @@ class Catalog:
         self.schema = schema
         self._ready = False
         self._lock = threading.Lock()
+        # conn.info key of the state read in the connection's transaction
+        self._txn_key = f"invenio_search_paradedb.catalog:{schema}"
         self._layouts: dict[str, tuple[str, IndexLayout]] = {}
         # (version, xmin) of the _meta row -> (indices, aliases)
         self._snapshot: (
@@ -143,14 +145,28 @@ class Catalog:
         writing transaction), so a snapshot read inside a transaction that is
         rolled back can never be served to other transactions.
         """
-        key = tuple(
-            conn.execute(
-                text(
-                    f"SELECT version, xmin::text FROM {self.table(META_TABLE)} "
-                    "WHERE id = 1"
-                )
-            ).one()
-        )
+        txn = conn.get_transaction()
+        cached = conn.info.get(self._txn_key)
+        if txn is not None and cached is not None and cached[0] is txn:
+            return cached[1]
+        # One round trip per transaction: the cache key, and pg_search's
+        # planner warnings off for the searches that follow.
+        row = conn.execute(
+            text(
+                "SELECT version, xmin::text, "
+                "set_config('paradedb.planner_warnings', 'off', true) "
+                f"FROM {self.table(META_TABLE)} WHERE id = 1"
+            )
+        ).one()
+        key = (row[0], row[1])
+        state = self._cached_state(conn, key)
+        if txn is not None:
+            conn.info[self._txn_key] = (txn, state)
+        return state
+
+    def _cached_state(
+        self, conn: Connection, key: tuple[int, str]
+    ) -> tuple[dict[str, IndexRecord], list[AliasRecord]]:
         snapshot = self._snapshot
         if snapshot is not None and snapshot[0] == key:
             return snapshot[1], snapshot[2]
@@ -173,6 +189,7 @@ class Catalog:
 
     def _bump(self, conn: Connection) -> None:
         """Mark the catalog as changed."""
+        conn.info.pop(self._txn_key, None)
         conn.execute(
             text(
                 f"UPDATE {self.table(META_TABLE)} SET version = version + 1 "

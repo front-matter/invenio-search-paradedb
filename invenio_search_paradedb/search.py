@@ -625,7 +625,6 @@ class Searcher:
         includes, excludes = source_params(body)
         now = datetime.now(UTC)
         with self.catalog.begin() as conn:
-            conn.execute(text("SET LOCAL paradedb.planner_warnings = off"))
             targets = self.targets(conn, index)
             slots: dict[tuple[str, str], list[int]] = {}
             if contains_percolate(body.get("query")):
@@ -1031,7 +1030,6 @@ class Searcher:
         if params.get("q"):
             body["query"] = {"query_string": {"query": params["q"]}}
         with self.catalog.begin() as conn:
-            conn.execute(text("SET LOCAL paradedb.planner_warnings = off"))
             targets = self.targets(conn, index)
             _, total, _ = self.run(
                 conn,
@@ -1053,7 +1051,6 @@ class Searcher:
         deleted = 0
         now = datetime.now(UTC)
         with self.catalog.begin() as conn:
-            conn.execute(text("SET LOCAL paradedb.planner_warnings = off"))
             for target in self.targets(conn, index):
                 params = Params()
                 compiler = QueryCompiler(
