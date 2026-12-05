@@ -2572,19 +2572,25 @@ opensearch2 = [
 name = "invenio-search-paradedb"
 source = { editable = "../" }
 dependencies = [
+    { name = "flask" },
     { name = "invenio-base" },
     { name = "invenio-db", extra = ["postgresql"] },
     { name = "invenio-search", extra = ["opensearch2"] },
     { name = "luqum" },
+    { name = "opensearch-py" },
+    { name = "sqlalchemy" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "flask", specifier = ">=3.0.0,<4.0.0" },
     { name = "invenio-base", specifier = ">=2.3.0,<3.0.0" },
     { name = "invenio-db", extras = ["postgresql"], specifier = ">=2.2.0,<3.0.0" },
     { name = "invenio-search", extras = ["opensearch2"], git = "https://github.com/front-matter/invenio-search?branch=feat%2Fsearch-backends" },
     { name = "luqum", specifier = ">=1.0.0" },
+    { name = "opensearch-py", specifier = ">=2.0.0,<3.0.0" },
     { name = "pytest", marker = "extra == 'tests'", specifier = ">=9.0.3" },
+    { name = "sqlalchemy", specifier = ">=2.0.0,<2.1.0" },
     { name = "structlog", marker = "extra == 'structlog'", specifier = ">=25.1.0" },
 ]
 provides-extras = ["structlog", "tests"]

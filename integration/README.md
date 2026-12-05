@@ -9,6 +9,8 @@ failures of the backend.
 ```bash
 docker compose up -d                          # ParadeDB (records + search DB)
 docker compose -f integration/compose.yml up -d   # Redis, RabbitMQ, OpenSearch
+# OpenSearch is needed for ParadeDB runs too: some module tests (invenio-indexer's
+# CLI test, invenio-oaiserver's fixtures) talk to it directly.
 cd integration
 uv sync
 uv run python run.py invenio-records-resources                     # ParadeDB
