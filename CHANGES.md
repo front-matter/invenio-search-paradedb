@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+- Breaking: requires `pg_search` 0.27.1 or later.
+
 ## 0.2.1 (2026-12-05)
 
 - The publication date facet (`date_histogram` on a `date_range` field, by

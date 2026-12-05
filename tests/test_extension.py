@@ -19,8 +19,8 @@ def test_parse_version(version: str, expected: tuple[int, ...]) -> None:
 
 @pytest.mark.paradedb
 def test_ensure_extension_live(paradedb_conn) -> None:
-    version = ensure_extension(paradedb_conn, "0.27.0", create=True)
-    assert parse_version(version) >= (0, 27, 0)
+    version = ensure_extension(paradedb_conn, "0.27.1", create=True)
+    assert parse_version(version) >= (0, 27, 1)
 
 
 @pytest.mark.paradedb

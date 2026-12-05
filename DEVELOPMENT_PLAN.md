@@ -452,4 +452,4 @@ to their own `[tool.uv.sources]`, as invenio-rdm-starter does.
 | Flask, SQLAlchemy, opensearch-py | >=3,<4; >=2.0,<2.1; >=2,<3 | Imported directly; the versions InvenioRDM v14 installs |
 | luqum | >=1.0 | Lucene query parser for `query_string`; invenio-records-resources depends on it too |
 | structlog (optional extra `structlog`) | >=25.1 | Structured logging. InvenioRDM v14 doesn't ship it, so it's optional; the default is the standard-library logger `invenio_search_paradedb` |
-| ParadeDB (server) | pg_search >=0.27, PostgreSQL 17/18 | BM25 search in Postgres |
+| ParadeDB (server) | pg_search >=0.27.1, PostgreSQL 17/18 | BM25 search in Postgres |

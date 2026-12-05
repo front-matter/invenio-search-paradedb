@@ -25,7 +25,7 @@ adds to that, and a hosted database adds network time (see
 ## Requirements
 
 - InvenioRDM v14, Python 3.11 or later.
-- PostgreSQL with `pg_search` 0.27 or later: the `paradedb/paradedb` image
+- PostgreSQL with `pg_search` 0.27.1 or later: the `paradedb/paradedb` image
   (for example `paradedb/paradedb:0.27.1-pg17`), ParadeDB Cloud, or the
   extension installed into your own PostgreSQL. Check with
   `SELECT extversion FROM pg_extension WHERE extname = 'pg_search';`.
@@ -90,7 +90,7 @@ SEARCH_BACKEND = "paradedb"  # INVENIO_SEARCH_BACKEND=paradedb
 | `SEARCH_PARADEDB_SORT_FIELDS` | `None` (fields of all `*_SORT_OPTIONS`) | Fields sorted from indexed columns |
 | `SEARCH_PARADEDB_UPDATE_EXTENSION` | `False` | Update `pg_search` in the database at startup |
 | `SEARCH_PARADEDB_STRICT_QUERIES` | `True` | Reject unsupported query DSL with 400 |
-| `SEARCH_PARADEDB_MIN_EXTENSION_VERSION` | `0.27.0` | Minimum `pg_search` version |
+| `SEARCH_PARADEDB_MIN_EXTENSION_VERSION` | `0.27.1` | Minimum `pg_search` version |
 
 Search shares invenio-db's connection pool when it uses the application
 database. For a hosted database (ParadeDB Cloud, a managed PostgreSQL), let the

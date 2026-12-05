@@ -18,7 +18,7 @@ instead of OpenSearch.
 - Python 3.11 or later
 - InvenioRDM v14 (invenio-base 2, invenio-db 2, Flask 3, SQLAlchemy 2)
 - invenio-search with the backend interface (see above)
-- PostgreSQL with the ParadeDB `pg_search` extension (0.27 or later; CI uses
+- PostgreSQL with the ParadeDB `pg_search` extension (0.27.1 or later; CI uses
   `paradedb/paradedb:0.27.1-pg18`), e.g. the `paradedb/paradedb` image or
   ParadeDB Cloud
 
@@ -96,7 +96,7 @@ instead.
 |---|---|---|
 | `SEARCH_PARADEDB_DATABASE_URI` | `None` (uses `SQLALCHEMY_DATABASE_URI`) | Database holding search tables |
 | `SEARCH_PARADEDB_SCHEMA` | `search` | Schema for document tables |
-| `SEARCH_PARADEDB_MIN_EXTENSION_VERSION` | `0.27.0` | Minimum `pg_search` version |
+| `SEARCH_PARADEDB_MIN_EXTENSION_VERSION` | `0.27.1` | Minimum `pg_search` version |
 | `SEARCH_PARADEDB_STRICT_QUERIES` | `True` | Raise on unsupported query DSL |
 | `SEARCH_PARADEDB_SORT_FIELDS` | `None` (fields of all `*_SORT_OPTIONS`) | Fields new indices sort from typed, indexed columns, e.g. `["-created", "created"]` |
 | `SEARCH_PARADEDB_UPDATE_EXTENSION` | `False` | Run `ALTER EXTENSION pg_search UPDATE` at startup when the database's extension is older than the server's library (needs extension owner or superuser) |

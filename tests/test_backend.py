@@ -44,7 +44,7 @@ def test_backend_selected_by_config() -> None:
     backend = app.extensions["invenio-search"].backend
     assert isinstance(backend, ParadeDBBackend)
     assert backend.distribution == "paradedb"
-    assert backend.version == (0, 27, 0)
+    assert backend.version == (0, 27, 1)
     assert backend.mappings_subfolder("any.module") == "os-v2"
 
 
@@ -79,7 +79,7 @@ def test_build_client_uri_precedence(config: dict, expected_db: str) -> None:
     ("distribution", "version", "expected"),
     [
         ("paradedb", [0, 27, 1], True),
-        ("paradedb", [0, 27, 0], True),
+        ("paradedb", [0, 27, 0], False),
         ("paradedb", [0, 26, 8], False),
         ("paradedb", [1, 0], True),
         ("paradedb", [0, 24, 9], False),
@@ -95,7 +95,7 @@ def test_is_compatible(distribution: str, version: list[int], expected: bool) ->
 def test_live_cluster_info(live_app: Flask) -> None:
     state = live_app.extensions["invenio-search"]
     assert state.cluster_distribution == "paradedb"
-    assert state.cluster_version >= [0, 27, 0]
+    assert state.cluster_version >= [0, 27, 1]
     assert state.client.ping() is True
     assert state.client.cluster.health(wait_for_status="yellow")["status"] == "green"
 
@@ -103,7 +103,7 @@ def test_live_cluster_info(live_app: Flask) -> None:
 @pytest.mark.paradedb
 @pytest.mark.parametrize(
     ("min_version", "exit_ok"),
-    [("0.27.0", True), ("999.0.0", False)],
+    [("0.27.1", True), ("999.0.0", False)],
 )
 def test_live_index_check(live_app: Flask, min_version: str, exit_ok: bool) -> None:
     live_app.config["SEARCH_PARADEDB_MIN_EXTENSION_VERSION"] = min_version
