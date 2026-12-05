@@ -52,17 +52,19 @@ keyword, outside `nested` objects. The list is stored as the index setting
 `index.paradedb.sort_fields`.
 
 Indices created before get the columns without re-indexing, filled from the
-stored documents:
+stored documents. Each call locks its index's table until the columns are
+filled (about 25 seconds per 40,000 documents), so update one index at a time:
 
 ```python
-from invenio_search.proxies import current_search_client
-from invenio_search_paradedb.backend import sort_option_fields
 from flask import current_app
+from invenio_search.proxies import current_search_client as client
+from invenio_search_paradedb.backend import sort_option_fields
 
-current_search_client.indices.put_settings(
-    index="*",
-    body={"index.paradedb.sort_fields": sort_option_fields(current_app.config)},
-)
+fields = sort_option_fields(current_app.config)
+for name in client.indices.get("*"):
+    client.indices.put_settings(
+        index=name, body={"index.paradedb.sort_fields": fields}
+    )
 ```
 
 ## License
