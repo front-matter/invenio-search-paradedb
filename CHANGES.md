@@ -1,5 +1,28 @@
 # Changes
 
+## 0.2.0 (2026-12-05)
+
+Faster searches, above all with a hosted database, where every statement is
+a network round trip.
+
+- Breaking: requires `pg_search` 0.27.0 or later.
+- Sort columns: the fields of the application's sort options
+  (`SEARCH_PARADEDB_SORT_FIELDS`) get typed, indexed columns, so ParadeDB
+  returns the top hits of sorted searches from its index. Existing indices
+  get them with `put_settings` on `index.paradedb.sort_fields` (see README).
+- `date_histogram` on `date_range` fields (InvenioRDM's publication date
+  facet) is counted by ParadeDB per distinct range and expanded into buckets.
+- `terms` aggregations with `include`/`exclude` lists are pushed down.
+- Fewer statements per search: the catalog is read once per transaction,
+  aggregations without sub-aggregations that ParadeDB cannot evaluate take
+  one statement, and the `pdb.agg` fallback savepoint costs no round trip.
+  A records search with InvenioRDM's facets takes 4 statements instead of 19.
+- Multi-index searches skip empty indices (RDM's records alias spans
+  mapping versions v2-v7) and take each index's top hits separately.
+- Opt-in `SEARCH_PARADEDB_UPDATE_EXTENSION` updates `pg_search` in the
+  database at startup after the server was upgraded.
+- Fix: a `range` aggregation without ranges failed in the SQL engine.
+
 ## 0.1.0 (2026-12-04)
 
 Initial release: a ParadeDB (PostgreSQL `pg_search`, BM25) search backend
@@ -21,13 +44,6 @@ the backend interface of the invenio-search fork
   evaluated in SQL otherwise (calendar `date_histogram`, `date_range`
   fields, `top_hits`, filters, …); covers RDM facets and invenio-stats.
 - `percolate` queries for invenio-oaiserver's OAI-PMH sets.
-- Opt-in `SEARCH_PARADEDB_UPDATE_EXTENSION` updates `pg_search` in the
-  database at startup after the server was upgraded.
-- `date_histogram` on `date_range` fields (InvenioRDM's publication date
-  facet) is counted by ParadeDB per distinct range and expanded into buckets.
-- Sort columns: fields of the application's sort options are sorted from
-  typed, indexed columns, so ParadeDB returns the top hits from its index.
-- Requires `pg_search` 0.27.0 or later.
 - Python 3.11+; structlog is optional (extra `structlog`).
 
 Known limitations: see the "Not supported" notes in DEVELOPMENT_PLAN.md
