@@ -1,12 +1,12 @@
 # InvenioRDM v14 test suites on ParadeDB
 
-Updated 2026-12-05 14:13 UTC. Baseline: the same suite against OpenSearch 2.19 in the same environment.
+Updated 2026-12-05 18:44 UTC. Baseline: the same suite against OpenSearch 2.19 in the same environment.
 
 | Module | Tag | Tests | Passed | Failed | Errors | Skipped | Pass rate | Baseline pass rate |
 |---|---|---|---|---|---|---|---|---|
 | invenio-records-resources | v10.2.4 | 273 | 269 | 1 | 1 | 2 | 99% | 99% |
 | invenio-drafts-resources | v10.1.1 | 83 | 83 | 0 | 0 | 0 | 100% | 100% |
-| invenio-rdm-records | v32.3.3 | 894 | 872 | 6 | 0 | 16 | 99% | 100% |
+| invenio-rdm-records | v32.3.3 | 894 | 871 | 7 | 0 | 16 | 99% | 100% |
 | invenio-communities | v28.3.0 | 319 | 316 | 2 | 0 | 1 | 99% | 100% |
 | invenio-vocabularies | v13.1.2 | 296 | 290 | 6 | 0 | 0 | 98% | 99% |
 | invenio-requests | v14.1.1 | 138 | 135 | 2 | 0 | 1 | 99% | 100% |
