@@ -65,6 +65,10 @@ invenio communities custom-fields init
 invenio rdm rebuild-all-indices
 ```
 
+Moving an existing instance from OpenSearch: see the
+[migration guide](MIGRATION.md), which also lists what is not supported.
+Performance against OpenSearch: [benchmark](benchmark/README.md).
+
 `invenio index check` reports the `pg_search` version. The `opensearch2`
 extras stay: InvenioRDM modules build queries with opensearch-dsl, client-side
 only; no OpenSearch server is needed.

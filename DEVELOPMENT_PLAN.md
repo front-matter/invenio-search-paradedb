@@ -101,7 +101,15 @@ The design that follows from this:
 - The v14 mappings need 2–4 projection columns per index. Columns for
   analyzers referenced by dynamic templates are created up front.
 - One BM25 index per table:
-  `USING bm25 (id, (f_kw::pdb.literal), (f_…::pdb.unicode_words(…)), …)`.
+  `USING bm25 (id, (f_kw::pdb.literal), (f_…::pdb.unicode_words(…)), …, seq_no, s_…)`.
+- ParadeDB returns a sorted search's top hits from the index (Top K scan)
+  only for table columns, not for paths inside JSON. The fields of the index
+  setting `index.paradedb.sort_fields` (by default the fields of the
+  application's `*_SORT_OPTIONS`) therefore also get a typed **sort column**
+  `s_<min|max>_<hash>` (`timestamptz`, `numeric` or `text`) holding the
+  document's smallest or largest value, as OpenSearch sorts multi-valued
+  fields. `seq_no` is indexed for the tie-break. Sort columns share the
+  32-column limit; the RDM record index gets 12. (0.2.0)
 - Searches against an alias expand to its member tables (phase 3).
 - `refresh`/`flush` are no-ops, because Postgres is transactional and ParadeDB
   indexes on commit.
@@ -273,9 +281,11 @@ Done:
       corpus, the write semantics, an RDM record on the real v14 mapping
       (RDM search, facet filters, sort options), and invenio-search's
       `RecordsSearchV2` and opensearch-dsl `Search`/`scan`.
+- Added later: `percolate` (stored queries matched by inserting the
+  documents in a savepoint that is rolled back; OAI-PMH sets), `has_child`,
+  `has_parent`, `parent_id` and `inner_hits` (requests and their events).
 - Not done (yet): `highlight` (ignored), `simple_query_string`, `collapse`,
-  `suggest`, scripts, `terms` lookup, `has_child`/`has_parent`, geo queries,
-  `percolate`. Aggregations raise 400 until phase 4.
+  `suggest`, scripts, `terms` lookup, geo queries.
 
 ### Phase 4: aggregations (facets and stats)
 What the v14 modules request:
@@ -318,6 +328,24 @@ Done:
     `min`, `max`, `value_count`, `cardinality`, `stats`, `percentiles`;
     `top_hits` (sort, `_source`); multi-index aggregations.
   - A refused pushdown falls back to SQL (savepoint).
+  - Since 0.2.0:
+    - `terms` with `include`/`exclude` lists is pushed down; ParadeDB matches
+      list entries as exact values, like OpenSearch.
+    - `date_histogram` on a `date_range` field (RDM's publication date
+      facet), for calendar years, quarters and months: ParadeDB counts the
+      range starts and the range ends per bucket (`range` aggregations over
+      the bucket boundaries from 1900 to 2100). A range overlaps a bucket if
+      it starts before the bucket's end and doesn't end before its start, so
+      a bucket's count is the starts before its end minus the ends before its
+      start. This needs one closed range per document: ranges with
+      `gte > lte` are rejected at indexing (as by OpenSearch), and documents
+      with open or several ranges are marked (`<field>.irregular`). Marked
+      documents, dates outside the span, or other intervals leave it to the
+      SQL engine. (The first version, nested `terms` on (start, end) pairs,
+      fell back to SQL beyond 10,000 distinct dates.)
+    - SQL-engine bucket aggregations without sub-aggregations are counted in
+      one statement (a `MATERIALIZED` CTE of the matched rows, grouped per
+      distinct value combination), without temp tables.
 - [x] Aggregations see the query and alias filters, but not `post_filter`
       (invenio-records-resources applies selected facets as `post_filter`).
 - [x] Tests: every pushable aggregation runs both ways and must give
@@ -325,40 +353,70 @@ Done:
       record mapping, and the StatAggregator and stats-query request shapes.
 - First numbers (20k docs, laptop): bulk indexing ~2,000 docs/s; facets with
   pushdown ~70 ms; the same facets through the SQL engine 270–480 ms; plain
-  search ~67 ms.
+  search ~67 ms. Current numbers: phase 5, performance.
 - Not supported: `composite`, `significant_terms`, `geo_*`, pipeline
   aggregations, scripts, `global`, terms ordered by a sub-aggregation in the
   SQL engine.
+  A `date_histogram` on a range field with several ranges per document
+  fails in the SQL engine.
 
 ### Phase 5: InvenioRDM v14 integration
-- Run the `invenio-app-rdm` v14 test suite with `SEARCH_BACKEND="paradedb"`
-  and track pass rates per module.
-- A demo instance: [invenio-rdm-starter](https://github.com/front-matter/invenio-rdm-starter)
-  (branch `feat/paradedb`), with the db service on the ParadeDB image
-  (pg_search installed in `POSTGRES_DB`), `INVENIO_SEARCH_BACKEND=paradedb`, and
-  OpenSearch only in the `opensearch` Compose profile. Check search UI, facets,
-  communities, requests, users and stats.
-- Performance: index 100k and 1M records, compare search latency against
-  OpenSearch 2, and measure bulk throughput (target: reindex 1M records in
-  under 1 hour).
-- Documentation: migration guide (OpenSearch → ParadeDB, `invenio index
-  init` + `rdm rebuild-all-indices`), a list of unsupported features, and
-  configuration.
+- [x] Test suites of the v14 modules with `SEARCH_BACKEND="paradedb"`
+      (`integration/`, per-module environments), with OpenSearch 2.19 as the
+      baseline. Results (2026-12-05):
+      [`integration/results/summary.md`](integration/results/summary.md).
+      Eleven of fourteen modules are within 1–2 percentage points of the
+      baseline; app-rdm fails identically on OpenSearch (test environment).
+      Known causes of the remaining gaps:
+  - invenio-stats (19 errors): deleting templates by wildcard (`*`) returns
+    404 when none match; the tests' cleanup stops there.
+  - invenio-users-resources: 12 errors from a mapping conflict on the
+    `domains` index (`org` merged as nested and as a plain field); 3
+    failures because e-mail addresses are split into words differently.
+  - invenio-audit-logs (4): data streams need `@timestamp` mapped
+    automatically, as OpenSearch does.
+  - invenio-requests (2): scripted `update_by_query` is not implemented.
+  - invenio-rdm-records (6), vocabularies (6), communities (2): not yet
+    analysed.
+- [x] Demo instance: [invenio-rdm-starter](https://github.com/front-matter/invenio-rdm-starter)
+      (`main`), at demo.front-matter.de with ParadeDB Cloud as the
+      application and search database. Lessons, now in MIGRATION.md:
+  - `SEARCH_BACKEND` must be set for every process (workers indexed into
+    OpenSearch otherwise).
+  - `custom-fields init` before the re-index (dynamic mapping makes custom
+    fields text, and facets on them fail).
+  - Search shares invenio-db's connection pool (one pool per process), with
+    `pool_pre_ping`/`pool_recycle` for a hosted database.
+  - Each statement is a network round trip (7 ms there): 0.2.0 cut a
+    records search with facets from 19 statements to 4.
+  - A rebuild during connection resets lost two thirds of the records:
+    failed bulk requests are acknowledged and not retried. Re-index the
+    missing ids (MIGRATION.md).
+  - The statistics indices exist only after the first aggregation; until
+    then every record indexing logs two warnings.
+- [x] Performance against OpenSearch 2.19 with 100,000 records:
+      [`benchmark/README.md`](benchmark/README.md). 1M records: not run yet.
+- [x] Documentation: [MIGRATION.md](MIGRATION.md) (OpenSearch → ParadeDB,
+      switching back, upgrades, differences and unsupported features),
+      installation and configuration in the README.
 
 ### Phase 6: release
 Decision (2026-12-04): release on PyPI only after the backend interface is in
-an upstream invenio-search release. PyPI packages can't depend on a git
-branch, so a 0.1.0 that requires `invenio-search>=3.1.3` from PyPI would
-install without the backend interface.
+an upstream invenio-search release, because PyPI packages can't depend on a
+git branch. Revised (2026-12-05): 0.2.0 was published with the fork
+requirement documented instead (README, MIGRATION.md); instances add the fork
+to their own `[tool.uv.sources]`, as invenio-rdm-starter does.
 
-- [x] Version 0.1.0 in the repository (`CHANGES.md`); not tagged or published.
+- [x] 0.1.0 in the repository (`CHANGES.md`); not published.
 - [x] Upstream PR
       [inveniosoftware/invenio-search#251](https://github.com/inveniosoftware/invenio-search/pull/251)
       (feature + docs; upstream CI passed on Python 3.11, 3.14 and 3.15).
-      Closed for now (2026-12-04), to be reopened later. Until then
-      deployments use the fork branch from GitHub.
-- [ ] PR merged and released upstream. Then raise the dependency to that
-      release, drop `[tool.uv.sources]`, and tag and publish 0.1.0 on PyPI.
+      Closed for now (2026-12-04), to be reopened later.
+- [x] 0.2.0 tagged and published on PyPI (2026-12-05); invenio-rdm-starter
+      installs it from PyPI.
+- [ ] PR merged and released upstream. Then raise the invenio-search
+      dependency to that release, drop `[tool.uv.sources]` and the fork
+      notes, and release.
 
 ## 4. Risks and open questions
 
@@ -375,7 +433,11 @@ install without the backend interface.
 | `geo_point`/`geo_shape` (record locations) are not indexed | Not used by default RDM search; document. Could use PostGIS columns later |
 | Analysis differences: `char_filter` (`strip_special_chars`), `preserve_original`, shingles for `search_as_you_type` | Warnings at translation time; compare autocomplete results in phase 5 |
 | Data streams (audit logs, job logs) | A data stream is a plain index created from the template on first write |
-| Catalog lookups on every request (indices, aliases) | Phase 5: cache the catalog per process and invalidate it with a version counter |
+| Catalog lookups on every request (indices, aliases) | Done: cached per process, keyed by the `_meta` version and `xmin`, and read once per transaction |
+| Network round trips to a hosted database (each statement 5–10 ms) | Done (0.2.0): a search takes 3 statements, with InvenioRDM's facets 4; run the application in the database's region |
+| Sort columns and analyzer columns share PostgreSQL's 32-column index limit | Sort columns beyond the limit are skipped with a warning (the sort then reads the documents); RDM records need 15 |
+| Tantivy's bucket limit (65,000 per query) for pushed-down aggregations, e.g. many distinct publication date ranges | A refused aggregation falls back to the SQL engine: slower, still correct |
+| ParadeDB may retire the `paradedb.*` query builders in favour of the `@@@`/`pdb.*` operator syntax (as `sqlalchemy-paradedb` uses) | Follow the pg_search changelog; CI runs against a pinned image |
 | `nested` queries use flattened semantics | Evaluate inner queries per nested object in SQL (`jsonb_path_exists`) if RDM needs it; only `domains.org` is nested in v14 |
 | Scores differ for clauses evaluated in SQL (mixed `should`/`must_not`) | Only filters and rare patterns take this path; full-text clauses stay in ParadeDB |
 | `invenio-search` change not accepted upstream | Maintain the fork; the change is small and confined to backend selection |
@@ -386,7 +448,8 @@ install without the backend interface.
 |---|---|---|
 | invenio-base | >=2.3,<3 | Flask app factory, entry points |
 | invenio-db[postgresql] | >=2.2,<3 | SQLAlchemy session/engine, psycopg driver |
-| invenio-search[opensearch2] | >=3.1.3,<4 (later: fork with backends) | Extension, CLI, `dsl` query builder |
+| invenio-search[opensearch2] | >=3.1.3,<4, from the fork with the backend interface | Extension, CLI, `dsl` query builder |
+| Flask, SQLAlchemy, opensearch-py | >=3,<4; >=2.0,<2.1; >=2,<3 | Imported directly; the versions InvenioRDM v14 installs |
 | luqum | >=1.0 | Lucene query parser for `query_string`; invenio-records-resources depends on it too |
 | structlog (optional extra `structlog`) | >=25.1 | Structured logging. InvenioRDM v14 doesn't ship it, so it's optional; the default is the standard-library logger `invenio_search_paradedb` |
 | ParadeDB (server) | pg_search >=0.27, PostgreSQL 17/18 | BM25 search in Postgres |

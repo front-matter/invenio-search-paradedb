@@ -1,5 +1,17 @@
 # Changes
 
+## Unreleased
+
+- The publication date facet (`date_histogram` on a `date_range` field, by
+  year, quarter or month) is counted by ParadeDB from the range starts and
+  ends per bucket, whatever the number of distinct dates: 1.8 s → 90 ms for
+  100,000 records with day-precise dates, where the pair counting of 0.2.0
+  fell back to SQL.
+- Ranges whose start is after their end are rejected at indexing, as by
+  OpenSearch.
+- Benchmark against OpenSearch (`benchmark/`) and migration guide
+  (`MIGRATION.md`).
+
 ## 0.2.0 (2026-12-05)
 
 Faster searches, above all with a hosted database, where every statement is
