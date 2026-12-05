@@ -481,6 +481,7 @@ class Searcher:
         plan = self._compile(targets, body, sort, now, strict, after_doc)
         if not plan.selects:
             return [], 0 if count else None, plan
+        order = self._order_by(plan)
         union = " UNION ALL ".join(f"({s})" for s in plan.selects)
         conditions = []
         if min_score is not None:
@@ -489,13 +490,21 @@ class Searcher:
             conditions.append(self._after_predicate(plan, search_after))
         if len(plan.selects) == 1 and not conditions:
             source = plan.selects[0]
+        elif not conditions:
+            # each index returns its own top hits (from the index where
+            # ParadeDB can), merged below
+            limit = plan.params.bind(offset + size)
+            branches = " UNION ALL ".join(
+                f"({s} ORDER BY {order} LIMIT {limit})" for s in plan.selects
+            )
+            source = f"SELECT * FROM ({branches}) AS r"
         else:
             # MATERIALIZED keeps PostgreSQL from folding the outer conditions
             # into the scans, which ParadeDB's score() does not support.
             where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
             source = f"WITH r AS MATERIALIZED ({union}) SELECT * FROM r{where}"
         sql = (
-            f"{source} ORDER BY {self._order_by(plan)} "
+            f"{source} ORDER BY {order} "
             f"LIMIT {plan.params.bind(size)} OFFSET {plan.params.bind(offset)}"
         )
         rows = conn.execute(text(sql), plan.params.values).all() if size > 0 else []
