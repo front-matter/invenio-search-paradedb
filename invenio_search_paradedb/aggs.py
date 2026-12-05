@@ -62,6 +62,19 @@ METRIC_TYPES = {
     "percentiles",
     "top_hits",
 }
+_PUSHDOWN_SAVEPOINT = "paradedb_agg"
+
+# Bucket aggregations the SQL engine evaluates in one statement when they
+# have no sub-aggregations (filters need temporary tables).
+_DIRECT_TYPES = {
+    "terms",
+    "histogram",
+    "date_histogram",
+    "range",
+    "date_range",
+    "missing",
+}
+
 _PUSHDOWN_TYPES = {
     "terms",
     "range",
@@ -246,6 +259,7 @@ class Aggregator:
         self._values: dict[tuple[str, str], str] = {}  # (field, part) -> column
         self._filters: dict[int, str] = {}
         self._need_score = False
+        self._used: set[str] | None = None  # value columns of one aggregation
 
     # -- public --------------------------------------------------------------
 
@@ -258,11 +272,15 @@ class Aggregator:
         sql = [a for a in aggs if a not in pushdown]
         if pushdown:
             try:
-                with self.conn.begin_nested():
-                    result.update(self._push_down(pushdown))
+                result.update(self._push_down(pushdown))
             except DBAPIError as exc:
                 log.debug("pdb.agg refused, using SQL", error=str(exc.orig))
+                self.conn.execute(text(f"ROLLBACK TO SAVEPOINT {_PUSHDOWN_SAVEPOINT}"))
                 sql = aggs
+        direct = [a for a in sql if a.type in _DIRECT_TYPES and not a.children]
+        if direct:
+            result.update(self._evaluate_direct(direct))
+        sql = [a for a in sql if a not in direct]
         if sql:
             self._collect(sql)
             self._materialise()
@@ -337,10 +355,14 @@ class Aggregator:
         if agg.type == "terms":
             if spec.kind not in (Kind.KEYWORD, Kind.NUMBER, Kind.BOOLEAN):
                 return False
-            if not isinstance(p.get("include", ""), str) or not isinstance(
-                p.get("exclude", ""), str
-            ):
-                return False
+            for key in ("include", "exclude"):
+                value = p.get(key, "")
+                # lists match exact values, as in OpenSearch
+                exact = isinstance(value, list) and spec.kind is Kind.KEYWORD
+                if not isinstance(value, str) and not (
+                    exact and all(isinstance(v, str) for v in value)
+                ):
+                    return False
             if p.get("min_doc_count", 1) < 1 or p.get("keyed"):
                 return False
             order = p.get("order")
@@ -383,8 +405,13 @@ class Aggregator:
         columns = ", ".join(
             f"pdb.agg({self.params.bind(spec, 'jsonb')})" for spec in specs
         )
+        # The savepoint, for a fallback to SQL if ParadeDB refuses, is set in
+        # the same round trip; it needs no release before the commit.
         row = self.conn.execute(
-            text(f"SELECT {columns} FROM {target.table} AS t WHERE {target.where}"),
+            text(
+                f"SAVEPOINT {_PUSHDOWN_SAVEPOINT}; "
+                f"SELECT {columns} FROM {target.table} AS t WHERE {target.where}"
+            ),
             self.params.values,
         ).one()
         return {
@@ -485,6 +512,8 @@ class Aggregator:
         key = (name, part)
         if key not in self._values:
             self._values[key] = f"v{len(self._values)}"
+        if self._used is not None:
+            self._used.add(self._values[key])
         return self._values[key]
 
     def _collect(self, aggs: list[Agg]) -> None:
@@ -512,7 +541,8 @@ class Aggregator:
                 raise UnsupportedQueryError("script aggregations are not supported")
             self._collect(agg.children)
 
-    def _materialise(self) -> None:
+    def _matched_sql(self) -> str:
+        """The matched documents with the registered value columns."""
         selects = []
         for target in self.targets:
             columns = [f"{target.ordinal} AS _ord", "t.id"]
@@ -531,14 +561,70 @@ class Aggregator:
                 f"SELECT {', '.join(columns)} FROM {target.table} AS t "
                 f"WHERE {target.where}"
             )
-        union = " UNION ALL ".join(f"({s})" for s in selects)
+        return " UNION ALL ".join(f"({s})" for s in selects)
+
+    def _materialise(self) -> None:
         self.conn.execute(
             text(
                 "CREATE TEMP TABLE _aggm ON COMMIT DROP AS SELECT "
-                f"row_number() OVER () AS rid, s.* FROM ({union}) AS s"
+                f"row_number() OVER () AS rid, s.* FROM ({self._matched_sql()}) AS s"
             ),
             self.params.values,
         )
+
+    def _evaluate_direct(self, aggs: list[Agg]) -> dict[str, Any]:
+        """Bucket aggregations without sub-aggregations, in one statement.
+
+        Each aggregation's buckets are counted with a ``GROUP BY`` over the
+        matched documents, without the temporary tables of nested evaluation:
+        one round trip for all of them.
+        """
+        keys, used = [], []
+        for agg in aggs:
+            self._used = set()
+            keys.append(self._keys_sql(agg))
+            used.append(sorted(self._used))
+            self._used = None
+        types = sorted({key_type for _, key_type in keys})
+        parts = []
+        for i, ((keys_sql, key_type), cols) in enumerate(zip(keys, used, strict=True)):
+            # one key column per SQL type, NULL in the other aggregations' rows
+            columns = ", ".join(
+                f"kk.k::{t} AS k_{t}" if t == key_type else f"NULL::{t} AS k_{t}"
+                for t in types
+            )
+            # Documents with the same values have the same keys: expand each
+            # distinct combination once (e.g. a publication date range into
+            # years) and weight it by its number of documents.
+            group = f" GROUP BY {', '.join(cols)}" if cols else ""
+            distinct = (
+                f"(SELECT {''.join(c + ', ' for c in cols)}count(*) AS c FROM m{group})"
+            )
+            parts.append(
+                f"(SELECT {i} AS a, {columns}, sum(m.c)::bigint AS n "
+                f"FROM {distinct} AS m CROSS JOIN LATERAL {keys_sql} AS kk "
+                "GROUP BY kk.k)"
+            )
+        rows = self.conn.execute(
+            text(
+                f"WITH m AS MATERIALIZED ({self._matched_sql()}) "
+                + " UNION ALL ".join(parts)
+            ),
+            self.params.values,
+        ).all()
+        counts: list[list[tuple[Any, int]]] = [[] for _ in aggs]
+        for row in rows:
+            key = getattr(row, f"k_{keys[row.a][1]}")
+            counts[row.a].append((key, row.n))
+        result = {}
+        for agg, buckets in zip(aggs, counts, strict=True):
+            by_parent = {(): buckets} if buckets else {}
+            kept = self._select_buckets(agg, by_parent)
+            spec = self._field_spec(agg.params.get("field", ""))
+            result[agg.name] = self._bucket_response(
+                agg, spec, kept[()], (), {}, buckets
+            )
+        return result
 
     def _filter_table(self, query: dict[str, Any]) -> str:
         """Temp table of the rows (``rid``) that also match ``query``."""
@@ -677,6 +763,8 @@ class Aggregator:
                         f"SELECT {i} AS k WHERE EXISTS (SELECT 1 FROM {values} "
                         f"WHERE {_HAS} AND {' AND '.join(conds) or 'TRUE'})"
                     )
+                if not parts:
+                    return "(SELECT NULL::int AS k WHERE FALSE)", "int"
                 return "(" + " UNION ALL ".join(parts) + ")", "int"
         raise UnsupportedQueryError(f"aggregation [{agg.type}] is not supported")
 

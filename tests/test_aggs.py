@@ -73,6 +73,11 @@ PUSHABLE = [
         [("dataset", 1), ("book", 1), ("article", 2)],
     ),
     ({"terms": {"field": "type", "include": "a.*|b.*"}}, [("article", 2), ("book", 1)]),
+    ({"terms": {"field": "type", "include": ["book", "a.*"]}}, [("book", 1)]),
+    (
+        {"terms": {"field": "type", "exclude": ["book"]}},
+        [("article", 2), ("dataset", 1)],
+    ),
     ({"terms": {"field": "type", "exclude": "article"}}, [("book", 1), ("dataset", 1)]),
     ({"terms": {"field": "views"}}, [(0, 1), (3, 1), (10, 1), (30, 1)]),
     ({"terms": {"field": "pub"}}, [(1, 2), (0, 1)]),
@@ -99,6 +104,20 @@ def test_pushdown_matches_sql(
     slow = aggs(corpus, {"a": agg}, pushdown=False)["a"]
     assert keys(fast) == expected
     assert fast == slow
+
+
+def test_pushdown_refused_falls_back_to_sql(corpus: ParadeDBClient) -> None:
+    """ParadeDB rejects ranges=[]; the search continues with the SQL engine."""
+    body = {
+        "refused": {"range": {"field": "views", "ranges": []}},
+        "types": {"terms": {"field": "type"}},
+    }
+    response = corpus.search(
+        index="rec", body={"query": {"match_all": {}}, "size": 1, "aggs": body}
+    )
+    assert len(response["hits"]["hits"]) == 1
+    assert response["aggregations"] == aggs(corpus, body, pushdown=False)
+    assert response["aggregations"]["refused"] == {"buckets": []}
 
 
 @pytest.mark.parametrize(
