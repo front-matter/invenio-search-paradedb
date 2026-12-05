@@ -232,6 +232,24 @@ Findings from pg_search 0.27.1 that shaped the design:
 - `paradedb.score()` fails if PostgreSQL folds an outer `WHERE` into the
   scan. Wrapped queries use a `MATERIALIZED` CTE.
 
+Since 0.3.0 (pg_search 0.27.1): queries use pg_search's query syntax. A
+single-field query is `(t."f_kw" ->> 'path') @@@ pdb.term(…)` (also
+`pdb.match` with a query-time tokenizer and `conjunction_mode`, `pdb.phrase`
+with `::pdb.slop(n)`, `pdb.phrase_prefix`, `pdb.fuzzy_term`, `pdb.range`,
+`pdb.term_set`, `pdb.exists`); `bool` queries are SQL `AND`/`OR`/`NOT`, which
+ParadeDB plans as one scored Tantivy query (scores identical to
+`paradedb.boolean`); filters are scored 0 with `::pdb.const(0)` and boosts are
+`::pdb.boost(n)` casts. The syntax has no `dis_max`, `constant_score` or boost
+of compound queries, no optional `should` beside `must` and no
+`minimum_should_match` above 1: those stay `paradedb.*` trees, with the `pdb`
+leaves nested through `paradedb.to_search_query_input(field, query)`. JSON
+paths work with flat dotted keys for queries, but `pdb.snippet` returns
+nothing for them, so highlighting would need nested projections or a Python
+highlighter. `tests/test_pushdown.py` checks the plans: no row filters for the
+pushed-down query types, Top K and Aggregate Scan for an RDM search, and the
+known SQL fallbacks (regex and wildcards, float and keyword ranges, `exists` on
+text fields, case-insensitive terms).
+
 Done:
 - [x] `query.py`: the `QueryCompiler` turns the query DSL into a node made of a
       ParadeDB expression AND an SQL predicate on the projection columns.
@@ -437,7 +455,7 @@ to their own `[tool.uv.sources]`, as invenio-rdm-starter does.
 | Network round trips to a hosted database (each statement 5–10 ms) | Done (0.2.0): a search takes 3 statements, with InvenioRDM's facets 4; run the application in the database's region |
 | Sort columns and analyzer columns share PostgreSQL's 32-column index limit | Sort columns beyond the limit are skipped with a warning (the sort then reads the documents); RDM records need 15 |
 | Tantivy's bucket limit (65,000 per query) for pushed-down aggregations, e.g. many distinct publication date ranges | A refused aggregation falls back to the SQL engine: slower, still correct |
-| ParadeDB may retire the `paradedb.*` query builders in favour of the `@@@`/`pdb.*` operator syntax (as `sqlalchemy-paradedb` uses) | Follow the pg_search changelog; CI runs against a pinned image |
+| ParadeDB may retire the `paradedb.*` query builders in favour of the `@@@`/`pdb.*` operator syntax (as `sqlalchemy-paradedb` uses) | Done for leaves and plain `bool` (0.3.0); `dis_max`, `constant_score`, compound boosts and `minimum_should_match` > 1 still need `paradedb.*`, as the new syntax has no equivalent in 0.27.1 |
 | `nested` queries use flattened semantics | Evaluate inner queries per nested object in SQL (`jsonb_path_exists`) if RDM needs it; only `domains.org` is nested in v14 |
 | Scores differ for clauses evaluated in SQL (mixed `should`/`must_not`) | Only filters and rare patterns take this path; full-text clauses stay in ParadeDB |
 | `invenio-search` change not accepted upstream | Maintain the fork; the change is small and confined to backend selection |

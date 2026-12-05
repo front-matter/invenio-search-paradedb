@@ -2,6 +2,6 @@
 
 from .ext import InvenioSearchParadeDB
 
-__version__ = "0.2.1"
+__version__ = "0.3.0"
 
 __all__ = ("InvenioSearchParadeDB", "__version__")

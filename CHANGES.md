@@ -1,8 +1,18 @@
 # Changes
 
-## Unreleased
+## 0.3.0 (2026-12-05)
 
 - Breaking: requires `pg_search` 0.27.1 or later.
+- Queries use pg_search's query syntax: single-field queries are `@@@` with
+  `pdb.*` functions on the projection fields, `bool` queries SQL
+  `AND`/`OR`/`NOT`, filters scored 0 with `pdb.const(0)`, boosts as
+  `pdb.boost` casts. The `paradedb.*` query builders remain only where the
+  syntax has no equivalent (`dis_max`, `constant_score` and boosts of compound
+  queries, `should` beside `must`, `minimum_should_match` above 1), with the
+  `pdb` queries nested via `paradedb.to_search_query_input`. Results and scores
+  are unchanged.
+- Tests check the query plans: which queries ParadeDB answers from its index
+  (no row filters), Top K for sorted searches, the Aggregate Scan for facets.
 
 ## 0.2.1 (2026-12-05)
 
