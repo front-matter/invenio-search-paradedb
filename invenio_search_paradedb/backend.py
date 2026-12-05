@@ -10,6 +10,7 @@ import warnings
 from collections.abc import Sequence
 from importlib.resources import files
 
+from flask import Flask
 from invenio_search.backends.base import SearchBackend
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
@@ -36,6 +37,18 @@ def shared_engine(uri: str) -> Engine:
         if engine is None:
             engine = _engines[uri] = create_engine(uri, pool_pre_ping=True)
         return engine
+
+
+def application_engine(app: Flask) -> Engine | None:
+    """invenio-db's engine (and connection pool) of ``app``, if available."""
+    db_ext = app.extensions.get("sqlalchemy")
+    if db_ext is None:
+        return None
+    try:
+        with app.app_context():
+            return db_ext.engine
+    except (RuntimeError, KeyError):
+        return None
 
 
 class ParadeDBBackend(SearchBackend):
@@ -65,20 +78,22 @@ class ParadeDBBackend(SearchBackend):
     def build_client(self) -> ParadeDBClient:
         """Build the facade for ``SEARCH_PARADEDB_DATABASE_URI``.
 
-        Falls back to ``SQLALCHEMY_DATABASE_URI`` when it is not set.
+        Without it, search uses the application database
+        (``SQLALCHEMY_DATABASE_URI``) through invenio-db's engine, so each
+        process has one connection pool for both.
 
         :raises ConfigurationError: if neither URI is configured.
         """
         config = self.app.config
-        uri = config.get("SEARCH_PARADEDB_DATABASE_URI") or config.get(
-            "SQLALCHEMY_DATABASE_URI"
-        )
+        separate = config.get("SEARCH_PARADEDB_DATABASE_URI")
+        uri = separate or config.get("SQLALCHEMY_DATABASE_URI")
         if not uri:
             raise ConfigurationError(
                 "Set SEARCH_PARADEDB_DATABASE_URI or SQLALCHEMY_DATABASE_URI"
             )
+        engine = None if separate else application_engine(self.app)
         return ParadeDBClient(
-            engine=shared_engine(uri),
+            engine=engine or shared_engine(uri),
             schema=config.get("SEARCH_PARADEDB_SCHEMA", SEARCH_PARADEDB_SCHEMA),
             strict=config.get("SEARCH_PARADEDB_STRICT_QUERIES", True),
         )

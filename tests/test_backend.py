@@ -130,3 +130,28 @@ def test_mappings_subfolder_fallback(
         warnings.simplefilter("always")
         assert backend.mappings_subfolder(package.name) == expected
     assert bool(caught) == (expected != "os-v2")
+
+
+def test_build_client_reuses_invenio_db_engine() -> None:
+    """One connection pool per process when search uses the application DB."""
+    from invenio_db import InvenioDB, db
+
+    app = _search_app(SQLALCHEMY_DATABASE_URI="postgresql+psycopg2://u:p@h/records")
+    InvenioDB(app)
+    client = app.extensions["invenio-search"]._client_builder()
+    with app.app_context():
+        assert client.engine is db.engine
+
+
+def test_build_client_separate_search_database() -> None:
+    from invenio_db import InvenioDB, db
+
+    app = _search_app(
+        SQLALCHEMY_DATABASE_URI="postgresql+psycopg2://u:p@h/records",
+        SEARCH_PARADEDB_DATABASE_URI="postgresql+psycopg2://u:p@h/search",
+    )
+    InvenioDB(app)
+    client = app.extensions["invenio-search"]._client_builder()
+    with app.app_context():
+        assert client.engine is not db.engine
+    assert client.engine.url.database == "search"
