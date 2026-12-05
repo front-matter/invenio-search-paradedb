@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from opensearchpy import helpers
 from opensearchpy.exceptions import RequestError
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 from test_search import BODY, DOCS
 
@@ -569,3 +569,81 @@ def test_empty_index(client: ParadeDBClient) -> None:
         assert result["s"] == {"value": 0.0}
         assert [b["doc_count"] for b in result["r"]["buckets"]] == [0]
     client.aggregation_pushdown = True
+
+
+RANGE_DOCS = {
+    "a": {"p": {"gte": "2019-06-01", "lte": "2021-02-28"}},
+    "b": {"p": {"gte": "2020-03-01", "lte": "2020-03-31"}},
+    "c": {"p": {"gte": "2020-03-01", "lte": "2020-03-31"}},
+    "d": {"p": {"gte": "2020-12-31T23:30:00", "lte": "2021-01-01T00:30:00"}},
+    "e": {"other": "no range"},
+    "f": {"p": {"gte": "2022-05-01", "lte": "2021-01-01"}},  # empty range
+}
+RANGE_HISTOGRAMS = [
+    {"calendar_interval": "year", "format": "yyyy", "min_doc_count": 0},
+    {"calendar_interval": "month", "min_doc_count": 1},
+    {"calendar_interval": "year", "time_zone": "+02:00"},
+    {
+        "calendar_interval": "year",
+        "time_zone": "Europe/Berlin",
+        "order": {"_count": "desc"},
+    },
+    {"fixed_interval": "30d"},
+    {"calendar_interval": "year", "extended_bounds": {"min": "2017", "max": "2023"}},
+]
+
+
+@pytest.fixture
+def ranges(client: ParadeDBClient) -> ParadeDBClient:
+    client.indices.create(
+        index="r",
+        body={
+            "mappings": {
+                "properties": {
+                    "p": {"type": "date_range"},
+                    "other": {"type": "keyword"},
+                }
+            }
+        },
+    )
+    for doc_id, doc in RANGE_DOCS.items():
+        client.index(index="r", id=doc_id, body=doc)
+    return client
+
+
+def _range_aggs(
+    client: ParadeDBClient, params: dict, pushdown: bool, statements: list[str]
+) -> dict:
+    def capture(conn, cursor, statement, parameters, context, many) -> None:
+        statements.append(statement)
+
+    client.aggregation_pushdown = pushdown
+    event.listen(client.engine, "before_cursor_execute", capture)
+    try:
+        body = {"size": 0, "aggs": {"h": {"date_histogram": {"field": "p", **params}}}}
+        return client.search(index="r", body=body)["aggregations"]
+    finally:
+        event.remove(client.engine, "before_cursor_execute", capture)
+        client.aggregation_pushdown = True
+
+
+@pytest.mark.parametrize("params", RANGE_HISTOGRAMS, ids=str)
+def test_range_histogram_pushdown(ranges: ParadeDBClient, params: dict) -> None:
+    """ParadeDB's pair counts give the buckets of the SQL engine."""
+    fast_sql: list[str] = []
+    fast = _range_aggs(ranges, params, True, fast_sql)
+    slow = _range_aggs(ranges, params, False, [])
+    assert fast == slow
+    assert any("pdb.agg" in s for s in fast_sql)
+    assert not any(s.startswith("WITH m") for s in fast_sql)  # no SQL engine
+
+
+def test_range_histogram_open_range_uses_sql(ranges: ParadeDBClient) -> None:
+    ranges.index(index="r", id="g", body={"p": {"gte": "2018-01-01"}})
+    params = {"calendar_interval": "year", "extended_bounds": {"max": "2020"}}
+    fast_sql: list[str] = []
+    fast = _range_aggs(ranges, params, True, fast_sql)
+    assert fast == _range_aggs(ranges, params, False, [])
+    assert any(s.startswith("WITH m") for s in fast_sql)
+    years = [b["key_as_string"][:4] for b in fast["h"]["buckets"]]
+    assert years[0] == "2018"

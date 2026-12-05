@@ -23,6 +23,8 @@ the backend interface of the invenio-search fork
 - `percolate` queries for invenio-oaiserver's OAI-PMH sets.
 - Opt-in `SEARCH_PARADEDB_UPDATE_EXTENSION` updates `pg_search` in the
   database at startup after the server was upgraded.
+- `date_histogram` on `date_range` fields (InvenioRDM's publication date
+  facet) is counted by ParadeDB per distinct range and expanded into buckets.
 - Sort columns: fields of the application's sort options are sorted from
   typed, indexed columns, so ParadeDB returns the top hits from its index.
 - Requires `pg_search` 0.27.0 or later.

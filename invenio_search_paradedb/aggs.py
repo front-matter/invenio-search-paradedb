@@ -64,6 +64,22 @@ METRIC_TYPES = {
 }
 _PUSHDOWN_SAVEPOINT = "paradedb_agg"
 
+# date_histogram on a date_range field: ParadeDB counts (start, end) pairs
+_RANGE_HISTOGRAM_PARAMS = {
+    "field",
+    "calendar_interval",
+    "fixed_interval",
+    "interval",
+    "format",
+    "min_doc_count",
+    "time_zone",
+    "extended_bounds",
+    "order",
+}
+_PAIR_LIMIT = 10000  # distinct starts, and ends per start
+# a pushed-down result that is not complete; SQL evaluates the aggregation
+_INCOMPLETE: Any = object()
+
 # Bucket aggregations the SQL engine evaluates in one statement when they
 # have no sub-aggregations (filters need temporary tables).
 _DIRECT_TYPES = {
@@ -277,6 +293,8 @@ class Aggregator:
                 log.debug("pdb.agg refused, using SQL", error=str(exc.orig))
                 self.conn.execute(text(f"ROLLBACK TO SAVEPOINT {_PUSHDOWN_SAVEPOINT}"))
                 sql = aggs
+            # results ParadeDB could not give in full are computed in SQL
+            sql = [*sql, *(a for a in pushdown if result.get(a.name) is _INCOMPLETE)]
         direct = [a for a in sql if a.type in _DIRECT_TYPES and not a.children]
         if direct:
             result.update(self._evaluate_direct(direct))
@@ -325,6 +343,8 @@ class Aggregator:
         return self._pushable(agg, self.targets[0])
 
     def _pushable(self, agg: Agg, target: AggTarget) -> bool:
+        if agg.type == "date_histogram":
+            return self._range_histogram_pushable(agg, target)
         if agg.type not in _PUSHDOWN_TYPES:
             return False
         spec = self._spec(target, agg.params.get("field", ""))
@@ -383,9 +403,42 @@ class Aggregator:
             return False
         return all(self._pushable(c, target) for c in agg.children)
 
+    def _range_histogram_pushable(self, agg: Agg, target: AggTarget) -> bool:
+        """A ``date_histogram`` on a ``date_range`` field, without sub-aggs.
+
+        ParadeDB counts the documents per (start, end) pair of the range;
+        :meth:`_range_histogram` expands the pairs into buckets.
+        """
+        spec = self._spec(target, agg.params.get("field", ""))
+        if (
+            spec is None
+            or spec.type != "date_range"
+            or spec.nested_path
+            or agg.children
+            or set(agg.params) - _RANGE_HISTOGRAM_PARAMS
+        ):
+            return False
+        try:
+            self._interval(agg)
+        except UnsupportedQueryError:
+            return False
+        return True
+
     def _tantivy(self, agg: Agg, target: AggTarget) -> dict[str, Any]:
         spec = self._spec(target, agg.params["field"])
         assert spec is not None
+        if agg.type == "date_histogram":  # on a date_range field
+            return {
+                "terms": {"field": f"{spec.index_field}.gte", "size": _PAIR_LIMIT},
+                "aggs": {
+                    "hi": {
+                        "terms": {
+                            "field": f"{spec.index_field}.lte",
+                            "size": _PAIR_LIMIT,
+                        }
+                    }
+                },
+            }
         p = {
             k: v
             for k, v in agg.params.items()
@@ -426,6 +479,8 @@ class Aggregator:
             return self._empty(agg)
         spec = self._spec(target, agg.params["field"])
         assert spec is not None
+        if agg.type == "date_histogram":
+            return self._range_histogram(agg, spec, value)
         if agg.type == "terms":
             size = int(agg.params.get("size", 10))
             buckets = [b for b in value.get("buckets", []) if b.get("key") is not None]
@@ -501,6 +556,50 @@ class Aggregator:
         if agg.type == "sum":
             return {"value": float(value.get("value") or 0.0)}
         return {"value": value.get("value")}
+
+    def _range_histogram(self, agg: Agg, spec: FieldSpec, value: dict) -> Any:
+        """Buckets of a range ``date_histogram`` from ParadeDB's pair counts.
+
+        A document counts in every bucket its range overlaps, as in
+        :meth:`_range_field_keys`. Open ranges, and pairs beyond ParadeDB's
+        result size, leave the evaluation to SQL (:data:`_INCOMPLETE`).
+        """
+        if value.get("sum_other_doc_count"):
+            return _INCOMPLETE
+        counts: dict[datetime, int] = defaultdict(int)
+        for outer in value.get("buckets", []):
+            inner = outer.get("hi") or {}
+            pairs = inner.get("buckets", [])
+            if inner.get("sum_other_doc_count") or outer["doc_count"] != sum(
+                b["doc_count"] for b in pairs
+            ):
+                return _INCOMPLETE
+            for bucket in pairs:
+                if outer.get("key") is None and bucket.get("key") is None:
+                    continue  # documents without the field
+                if outer.get("key") is None or bucket.get("key") is None:
+                    return _INCOMPLETE  # open range
+                low, high = _from_pdb(outer["key"]), _from_pdb(bucket["key"])
+                for key in self._range_keys(agg, low, high):
+                    counts[key] += bucket["doc_count"]
+        buckets = sorted(counts.items())
+        kept = self._select_buckets(agg, {(): buckets} if buckets else {})
+        return self._bucket_response(agg, spec, kept[()], (), {}, buckets)
+
+    def _range_keys(self, agg: Agg, low: datetime, high: datetime) -> list[datetime]:
+        """Keys of the histogram buckets that ``[low, high]`` overlaps."""
+        kind, unit = self._interval(agg)
+        zone = parse_time_zone(agg.params.get("time_zone"))
+        keys: list[datetime] = []
+        k = _trunc_floor(self, agg, low).astimezone(zone)
+        while k <= high and len(keys) < 100000:
+            keys.append(k.astimezone(UTC))
+            if kind == "calendar":
+                sign, amount, u = _STEP[unit]  # type: ignore[index]
+                k = _apply(k, sign, amount, u)
+            else:
+                k = k + timedelta(seconds=float(unit))
+        return keys
 
     # -- SQL engine: materialisation ----------------------------------------
 
@@ -1383,6 +1482,11 @@ def _date_fmt(fmt: str | None) -> str | None:
     if fmt and "epoch" in fmt:
         return fmt
     return None
+
+
+def _from_pdb(value: int) -> datetime:
+    """A ParadeDB date (µs since 2000-01-01) as a UTC datetime."""
+    return datetime.fromtimestamp((value + _PG_EPOCH_US) / 1_000_000, UTC)
 
 
 def _trunc_floor(aggregator: Aggregator, agg: Agg, moment: datetime) -> datetime:
