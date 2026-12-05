@@ -53,6 +53,12 @@ invenio_search_paradedb = "invenio_search_paradedb:InvenioSearchParadeDB"
 [project.entry-points."invenio_base.api_apps"]
 invenio_search_paradedb = "invenio_search_paradedb:InvenioSearchParadeDB"
 
+[project.entry-points."invenio_base.finalize_app"]
+invenio_search_paradedb = "invenio_search_paradedb.ext:finalize_app"
+
+[project.entry-points."invenio_base.api_finalize_app"]
+invenio_search_paradedb = "invenio_search_paradedb.ext:finalize_app"
+
 # Consumed by the backend abstraction proposed for invenio-search
 # (see DEVELOPMENT_PLAN.md, phase 1). Ignored by invenio-search 3.x.
 [project.entry-points."invenio_search.backends"]
