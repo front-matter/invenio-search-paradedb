@@ -216,11 +216,11 @@ class Searcher:
         sort: list[SortKey],
         now: datetime,
         strict: bool,
-        after_doc: tuple[int, str] | None = None,
+        after_doc: tuple[int, int] | None = None,
     ) -> _Plan:
         """Compile the query for each target table.
 
-        :param after_doc: ``(ordinal, id)`` to continue a ``_doc``-sorted
+        :param after_doc: ``(ordinal, seq_no)`` to continue a ``_doc``-sorted
             scan after; pushed into each table's ``WHERE``.
         """
         params = Params()
@@ -288,7 +288,7 @@ class Searcher:
                 sort_types[i] = sql_type
             where = node.predicate()
             if after_doc is not None and ordinal == after_doc[0]:
-                where += f' AND t.id COLLATE "C" > {params.bind(after_doc[1])}'
+                where += f" AND t.seq_no > {params.bind(after_doc[1], 'bigint')}"
             compiled.append((ordinal, target, where, keys))
 
         # keys unmapped in every index still need a type for UNION
@@ -324,7 +324,7 @@ class Searcher:
         if key.field == "_score":
             return "pdb.score(t.id)", "real"
         if key.field == "_doc":
-            return "0", "integer"  # index order: ties are broken by _ord, id
+            return "0", "integer"  # index order: ties are broken by _ord, seq_no
         if key.field == "_id":
             return 't.id COLLATE "C"', "text"
         if key.field == "_index":
@@ -397,8 +397,9 @@ class Searcher:
         if not plan.sort:
             parts.append("_score DESC")
         if [k.field for k in plan.sort] == ["_doc"]:
-            # scans page by (_ord, id) keyset
-            parts += ["_ord ASC", 'id COLLATE "C" ASC']
+            # scans page by (_ord, seq_no) keyset: index (write) order, as
+            # OpenSearch returns unsorted scans
+            parts += ["_ord ASC", "seq_no ASC"]
         else:
             # ties in index order, like OpenSearch
             parts += ["_ord ASC", "seq_no ASC", 'id COLLATE "C" ASC']
@@ -414,7 +415,7 @@ class Searcher:
         if any(k.field == "_doc" for k in plan.sort) or len(values) > len(columns):
             columns += [
                 ("_ord", False, False, "integer"),
-                ('id COLLATE "C"', False, False, "text"),
+                ("seq_no", False, False, "bigint"),
             ]
         if len(values) > len(columns):
             raise search_error(
@@ -471,11 +472,14 @@ class Searcher:
         after_doc = None
         if search_after is not None and [k.field for k in sort] == ["_doc"]:
             # scan order: push the keyset into the tables, no wrapper needed
-            if len(search_after) != 2:
+            try:
+                ordinal, seq_no = (int(v) for v in search_after)
+            except (TypeError, ValueError) as exc:
+                # also a scroll started by a version that paged by id
                 raise search_error(
                     400, "illegal_argument_exception", "invalid search_after for _doc"
-                )
-            after_doc = (int(search_after[0]), str(search_after[1]))
+                ) from exc
+            after_doc = (ordinal, seq_no)
             search_after = None
         plan = self._compile(targets, body, sort, now, strict, after_doc)
         if not plan.selects:
@@ -570,7 +574,7 @@ class Searcher:
                     value = float(value)
                 values.append(value)
             if any(k.field == "_doc" for k in plan.sort):
-                values.append(row.id)
+                values.append(row.seq_no)
             hit["sort"] = values
         return hit
 

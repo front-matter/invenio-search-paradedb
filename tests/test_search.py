@@ -713,3 +713,31 @@ def test_alias_with_empty_indices(client: ParadeDBClient) -> None:
         {"key": "x", "doc_count": 2},
         {"key": "y", "doc_count": 1},
     ]
+
+
+def test_unsorted_scan_in_index_order(client: ParadeDBClient) -> None:
+    """Like OpenSearch, unsorted scans return documents in index order.
+
+    Not in id order: InvenioRDM reads a record's versions with an unsorted
+    scan and expects them in the order they were written.
+    """
+    client.indices.create(
+        index="w", body={"mappings": {"properties": {"n": {"type": "keyword"}}}}
+    )
+    for doc_id in ("z", "a", "m"):
+        client.index(index="w", id=doc_id, body={"n": doc_id})
+    scanned = [h["_id"] for h in helpers.scan(client, index="w", size=1)]
+    assert scanned == ["z", "a", "m"]
+
+    client.index(index="w", id="z", body={"n": "z2"})  # rewritten: now last
+    page = client.search(index="w", body={"sort": ["_doc"], "size": 2}, scroll="1m")
+    ids = [h["_id"] for h in page["hits"]["hits"]]
+    while page["hits"]["hits"]:
+        page = client.scroll(scroll_id=page["_scroll_id"], scroll="1m")
+        ids += [h["_id"] for h in page["hits"]["hits"]]
+    assert ids == ["a", "m", "z"]
+
+    hit = client.search(index="w", body={"sort": ["_doc"], "size": 1})["hits"]["hits"]
+    assert hit[0]["sort"][0] == 0 and isinstance(hit[0]["sort"][1], int)
+    with pytest.raises(RequestError):  # a scroll position by id (before 0.3.1)
+        client.search(index="w", body={"sort": ["_doc"], "search_after": [0, "a"]})
