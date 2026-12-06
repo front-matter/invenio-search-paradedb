@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.3.3 (2026-12-06)
 
 - Dates before the year 1000 are written with four-digit years on Linux too
   (`0900-01-01`, not `900-01-01`): glibc's `strftime` doesn't pad them, so
