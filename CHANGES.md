@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.4.1 (2026-12-06)
 
 - `terms` aggregations: documents without the field are no longer counted
   in `sum_other_doc_count` when ParadeDB's null bucket is cut off by `size`.
