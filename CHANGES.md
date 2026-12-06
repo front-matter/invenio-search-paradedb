@@ -1,5 +1,12 @@
 # Changes
 
+## Unreleased
+
+- A search the database cancels (`statement_timeout`) fails with
+  `query_shard_exception` (400), as a query OpenSearch rejects, instead of a
+  database error (InvenioRDM: invalid query instead of an internal error),
+  and is logged as a warning (`search cancelled`).
+
 ## 0.4.3 (2026-12-06)
 
 - A process forked from one that used the database (Celery's prefork

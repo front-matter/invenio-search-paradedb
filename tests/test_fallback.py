@@ -186,3 +186,28 @@ def test_aggregations_past_the_timeout_are_empty(
     client.fallback = FallbackPolicy()
     result = client.search(index="big", body={"size": 0, "aggs": aggs})
     assert result["aggregations"]["f"]["buckets"]["a"]["doc_count"] == 60
+
+
+@pytest.mark.paradedb
+def test_cancelled_search_is_a_query_error(
+    paradedb_engine: Engine, corpus: ParadeDBClient
+) -> None:
+    """A search the database cancels (statement_timeout) is a 400, as a query
+    OpenSearch rejects, not an internal error."""
+    from sqlalchemy import event
+
+    def short_timeout(dbapi_conn, record, proxy) -> None:
+        with dbapi_conn.cursor() as cursor:
+            cursor.execute("SET statement_timeout = 1")
+
+    event.listen(paradedb_engine, "checkout", short_timeout)
+    try:
+        with pytest.raises(RequestError) as exc:
+            # wildcard runs in SQL: slower than 1 ms
+            corpus.search(index="rec", body={"query": WILDCARD, "size": 100})
+    finally:
+        event.remove(paradedb_engine, "checkout", short_timeout)
+        paradedb_engine.dispose()  # no pooled connection keeps the timeout
+    assert exc.value.status_code == 400
+    assert exc.value.error == "query_shard_exception"
+    assert "statement_timeout" in str(exc.value.info)

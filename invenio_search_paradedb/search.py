@@ -19,9 +19,10 @@ from typing import TYPE_CHECKING, Any
 from opensearchpy.exceptions import TransportError
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
+from sqlalchemy.exc import DBAPIError
 
 from ._logging import get_logger
-from .aggs import Agg, Aggregator, AggTarget, parse_aggs
+from .aggs import _QUERY_CANCELED, Agg, Aggregator, AggTarget, parse_aggs
 from .catalog import IndexRecord, split_names
 from .ddl import SCROLLS_TABLE
 from .exceptions import MapperParsingError, UnsupportedQueryError
@@ -582,7 +583,33 @@ class Searcher:
     def search(
         self, index: Any, body: dict[str, Any] | None, params: dict[str, Any]
     ) -> dict[str, Any]:
-        """Search: the ``search`` API without scroll handling."""
+        """Search: the ``search`` API without scroll handling.
+
+        A search the database cancels (``statement_timeout``) fails like a
+        query OpenSearch rejects, ``query_shard_exception`` (400), which
+        InvenioRDM reports as an invalid query instead of an internal error.
+        """
+        try:
+            return self._search(index, body, params)
+        except DBAPIError as exc:
+            if getattr(exc.orig, "pgcode", None) != _QUERY_CANCELED:
+                raise
+            reason = (
+                "the search took longer than the database's statement_timeout "
+                "and was cancelled; queries that run in SQL (e.g. exists or "
+                "field:* on text fields) are slow over many documents"
+            )
+            log.warning(
+                "search cancelled",
+                index=str(index),
+                cause="statement_timeout",
+                error=str(exc.orig).splitlines()[0],
+            )
+            raise search_error(400, "query_shard_exception", reason) from exc
+
+    def _search(
+        self, index: Any, body: dict[str, Any] | None, params: dict[str, Any]
+    ) -> dict[str, Any]:
         start = time.monotonic()
         body = dict(body or {})
         if params.get("q"):
