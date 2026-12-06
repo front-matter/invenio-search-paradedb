@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.4.5 (2026-12-06)
 
 - Settings that re-project documents (`index.paradedb.field_names`,
   `index.paradedb.sort_fields` without new columns) write them in batches of
