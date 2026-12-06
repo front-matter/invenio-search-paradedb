@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.4.4 (2026-12-06)
 
 - `exists` (and `field:*`) on text fields runs in ParadeDB: documents list
   the text fields they have under `_field_names`, like OpenSearch, when
