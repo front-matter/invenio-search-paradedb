@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.3.2 (2026-12-06)
 
 - `terms` aggregations with `include` or `exclude` work around a pg_search
   0.27.1 error ("str_dict_column must exist for string column", when an index
