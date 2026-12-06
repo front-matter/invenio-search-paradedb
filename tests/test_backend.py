@@ -1,4 +1,5 @@
 import os
+import signal
 import warnings
 from collections.abc import Iterator
 
@@ -9,9 +10,10 @@ from flask.cli import ScriptInfo
 from invenio_search import InvenioSearch
 from invenio_search.backends import resolve_backend
 from invenio_search.cli import index as index_cmd
+from sqlalchemy import text
 
 from invenio_search_paradedb import InvenioSearchParadeDB
-from invenio_search_paradedb.backend import ParadeDBBackend
+from invenio_search_paradedb.backend import ParadeDBBackend, shared_engine
 from invenio_search_paradedb.client import ParadeDBClient
 from invenio_search_paradedb.exceptions import ConfigurationError
 
@@ -197,3 +199,33 @@ def test_fallback_policy_from_config() -> None:
     )
     policy = app.extensions["invenio-search"].client.fallback
     assert (policy.mode, policy.max_rows, policy.timeout_ms) == ("error", 500, 10_000)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_forked_process_gets_its_own_connections() -> None:
+    """Celery forks its workers: a child must not reuse the parent's pooled
+    connection (shared TLS sockets fail with "bad record mac")."""
+    uri = os.environ.get("PARADEDB_TEST_URI")
+    if not uri:
+        pytest.skip("PARADEDB_TEST_URI not set")
+    # libpq's GSS negotiation hangs in a child forked on macOS
+    engine = shared_engine(uri + ("&" if "?" in uri else "?") + "gssencmode=disable")
+    backend_pid = text("SELECT pg_backend_pid()")
+    with engine.connect() as conn:
+        parent = conn.execute(backend_pid).scalar_one()  # now pooled
+    read, write = os.pipe()
+    pid = os.fork()
+    if pid == 0:  # the child
+        signal.alarm(20)  # never leave a hanging child behind
+        try:
+            with engine.connect() as conn:
+                os.write(write, str(conn.execute(backend_pid).scalar_one()).encode())
+        finally:
+            os._exit(0)
+    os.close(write)
+    os.waitpid(pid, 0)
+    child = int(os.read(read, 32) or 0)
+    os.close(read)
+    assert child and child != parent
+    with engine.connect() as conn:  # the parent's connection still works
+        assert conn.execute(backend_pid).scalar_one() == parent

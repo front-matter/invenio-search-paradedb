@@ -5,8 +5,10 @@ Selected with ``SEARCH_BACKEND = "paradedb"``. The interface is
 DEVELOPMENT_PLAN.md).
 """
 
+import os
 import threading
 import warnings
+import weakref
 from collections.abc import Mapping, Sequence
 from importlib.resources import files
 from typing import Any
@@ -27,6 +29,32 @@ MAPPING_FOLDERS = ("os-v2", "os-v1", "v7")
 _engines: dict[str, Engine] = {}
 _engines_lock = threading.Lock()
 
+# Engines whose pools a forked process must not share with its parent.
+_fork_safe: "weakref.WeakSet[Engine]" = weakref.WeakSet()
+
+
+def _after_fork_in_child() -> None:
+    for engine in list(_fork_safe):
+        # the parent's connections stay open for the parent
+        engine.dispose(close=False)
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork_in_child)
+
+
+def fork_safe(engine: Engine) -> Engine:
+    """Give a forked process its own connections (and return ``engine``).
+
+    Celery's prefork workers are forked from a main process that may have
+    used the engine already, e.g. to update pg_search at startup. Without
+    this, parent and child share the pooled connections' sockets, and TLS
+    connections fail with "SSL error: bad record mac". SQLAlchemy's
+    recommendation for os.fork(): ``dispose(close=False)`` in the child.
+    """
+    _fork_safe.add(engine)
+    return engine
+
 
 def shared_engine(uri: str) -> Engine:
     """One engine (and connection pool) per database URI and process.
@@ -37,7 +65,7 @@ def shared_engine(uri: str) -> Engine:
     with _engines_lock:
         engine = _engines.get(uri)
         if engine is None:
-            engine = _engines[uri] = create_engine(uri, pool_pre_ping=True)
+            engine = _engines[uri] = fork_safe(create_engine(uri, pool_pre_ping=True))
         return engine
 
 
@@ -48,7 +76,7 @@ def application_engine(app: Flask) -> Engine | None:
         return None
     try:
         with app.app_context():
-            return db_ext.engine
+            return fork_safe(db_ext.engine)
     except (RuntimeError, KeyError):
         return None
 
