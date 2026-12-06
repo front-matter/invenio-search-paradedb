@@ -1,5 +1,12 @@
 # Changes
 
+## Unreleased
+
+- Dates before the year 1000 are written with four-digit years on Linux too
+  (`0900-01-01`, not `900-01-01`): glibc's `strftime` doesn't pad them, so
+  indexing such a date range failed on Python 3.11 and `key_as_string`
+  values were wrong.
+
 ## 0.3.2 (2026-12-06)
 
 - `terms` aggregations with `include` or `exclude` work around a pg_search

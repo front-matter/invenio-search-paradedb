@@ -287,6 +287,7 @@ def test_dynamic_templates() -> None:
         ("2020-05-06 07:08:09", None, "2020-05-06T07:08:09Z"),
         (1588748889000, None, "2020-05-06T07:08:09Z"),
         ("1588748889", "epoch_second", "2020-05-06T07:08:09Z"),
+        ("0900-01-01", None, "0900-01-01T00:00:00Z"),  # four digits on Linux too
     ],
 )
 def test_normalize_date(value: Any, fmt: str | None, expected: str) -> None:

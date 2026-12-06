@@ -12,7 +12,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .exceptions import MapperParsingError
-from .mapping import normalize_date
+from .mapping import normalize_date, strftime
 
 _STEP = re.compile(r"([+-])(\d*)([yMwdhHms])|/([yMwdhHms])")
 _OFFSET = re.compile(r"^([+-])(\d{2}):?(\d{2})$")
@@ -161,5 +161,5 @@ def to_rfc3339(moment: datetime) -> str:
     """Format like projected dates (UTC, microseconds only when set)."""
     moment = moment.astimezone(UTC)
     if moment.microsecond:
-        return moment.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+        return strftime(moment, "%Y-%m-%dT%H:%M:%S.%fZ")
+    return strftime(moment, "%Y-%m-%dT%H:%M:%SZ")

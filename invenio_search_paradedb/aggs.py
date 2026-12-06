@@ -31,7 +31,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError
 
 from ._logging import get_logger
-from .datemath import _apply, _round_down, parse_time_zone, resolve
+from .datemath import _apply, _round_down, parse_time_zone, resolve, strftime
 from .exceptions import UnsupportedQueryError
 from .mapping import RANGE_IRREGULAR, FieldSpec, Kind
 from .query import Params, normalize_keyword
@@ -213,7 +213,7 @@ def _java_format(fmt: str | None) -> Callable[[datetime], str]:
         "strict_date_optional_time||epoch_millis",
     ):
         return (
-            lambda d: d.strftime("%Y-%m-%dT%H:%M:%S.")
+            lambda d: strftime(d, "%Y-%m-%dT%H:%M:%S.")
             + f"{d.microsecond // 1000:03d}"
             + (
                 "Z"
@@ -238,11 +238,11 @@ def _java_format(fmt: str | None) -> Callable[[datetime], str]:
     if "SSS" in pattern:
         before, after = pattern.split("SSS", 1)
         return (
-            lambda d: d.strftime(before)
+            lambda d: strftime(d, before)
             + f"{d.microsecond // 1000:03d}"
-            + d.strftime(after)
+            + strftime(d, after)
         )
-    return lambda d: d.strftime(pattern)
+    return lambda d: strftime(d, pattern)
 
 
 def _epoch_ms(moment: datetime) -> int:

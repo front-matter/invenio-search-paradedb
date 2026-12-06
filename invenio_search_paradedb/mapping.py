@@ -547,6 +547,16 @@ _YEAR = re.compile(r"^(\d{4})$")
 _YEAR_MONTH = re.compile(r"^(\d{4})-(\d{2})$")
 
 
+def strftime(moment: datetime, pattern: str) -> str:
+    """``moment.strftime(pattern)`` with four-digit years on every platform.
+
+    glibc writes years before 1000 without leading zeros (``900``), which
+    neither ``datetime.fromisoformat`` (before Python 3.12) nor OpenSearch
+    formats expect.
+    """
+    return moment.strftime(pattern.replace("%Y", f"{moment.year:04d}"))
+
+
 def normalize_date(value: Any, date_format: str | None) -> str:
     """Return an RFC 3339 UTC timestamp, which ParadeDB indexes as a date.
 
@@ -581,8 +591,8 @@ def normalize_date(value: Any, date_format: str | None) -> str:
         raise MapperParsingError(f"failed to parse date {value!r}")
     moment = moment.astimezone(UTC)
     if moment.microsecond:
-        return moment.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+        return strftime(moment, "%Y-%m-%dT%H:%M:%S.%fZ")
+    return strftime(moment, "%Y-%m-%dT%H:%M:%SZ")
 
 
 # -- translation -----------------------------------------------------------
