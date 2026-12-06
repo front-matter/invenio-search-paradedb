@@ -68,3 +68,20 @@ read every matching document; the changes are listed in
 
 Not measured yet: 1M records, concurrent load, and searches that depend on
 text analysis.
+
+## Diagnosing a running instance
+
+[`diagnose.py`](diagnose.py) runs one InvenioRDM records search inside a web
+or worker container, with the instance's configuration and database, as an
+anonymous user. It prints the request body, the time of every SQL statement
+(SQL against Python time), `EXPLAIN (ANALYZE, BUFFERS)` of the search
+statements, the server settings, the size and segments of the search indexes
+and, if `pg_stat_statements` is installed, the slowest statements.
+
+```bash
+# arguments: community slug (- for all records), query, sort
+docker exec -i <web-container> python - joss "" newest < benchmark/diagnose.py
+```
+
+It only reads, but `EXPLAIN ANALYZE` runs the search again: prefer a
+community to all records on a small database server.
