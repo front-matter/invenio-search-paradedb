@@ -133,16 +133,10 @@ invenio rdm rebuild-all-indices
   --yes-i-know`, then `init`.
 - `rebuild-all-indices` queues the records; the Celery beat task
   `manage_indexer_queues` sends them to the workers. Search is complete when
-  the queues are empty. Compare the counts:
-
-  ```bash
-  invenio shell --no-term-title -c "
-  from invenio_search.proxies import current_search_client as c
-  from invenio_search.utils import prefix_index  # adds SEARCH_INDEX_PREFIX
-  for alias in ('rdmrecords-records', 'communities', 'users', 'names', 'affiliations'):
-      print(alias, c.count(index=prefix_index(alias))['count'])
-  "
-  ```
+  the queues are empty. `invenio paradedb status` lists the documents per
+  index; `invenio paradedb missing records` counts the records still missing
+  (also `communities`, `users`, …), and with `--queue` queues them again, for
+  example after workers failed.
 
 ### 5. Clear the cache
 
@@ -177,7 +171,9 @@ Cloud release), each database keeps the extension version it was created with
 until it runs `ALTER EXTENSION pg_search UPDATE;`, and ParadeDB Cloud's
 dashboard hides index details until then. With
 `SEARCH_PARADEDB_UPDATE_EXTENSION = True`, each process does this at startup
-when the versions differ; the database user must own the extension. Check the
+when the versions differ; `invenio paradedb update-extension` does it on
+demand, and `invenio paradedb status` shows both versions. The database user
+must own the extension (on ParadeDB Cloud, ask its support otherwise). Check the
 `pg_search` release notes for whether BM25 indexes need `REINDEX`.
 
 ## Upgrading from invenio-search-paradedb 0.1
@@ -187,14 +183,7 @@ columns. New indices get them when created; existing indices get them, filled
 from the stored documents, with:
 
 ```bash
-invenio shell --no-term-title -c "
-from flask import current_app
-from invenio_search.proxies import current_search_client as c
-from invenio_search_paradedb.backend import sort_option_fields
-fields = sort_option_fields(current_app.config)
-for name in sorted(c.indices.get('*')):
-    c.indices.put_settings(index=name, body={'index.paradedb.sort_fields': fields})
-"
+invenio paradedb sort-fields
 ```
 
 Each index is locked while its columns are filled (about 25 seconds per

@@ -1,5 +1,12 @@
 # Changes
 
+## Unreleased
+
+- `invenio paradedb` commands: `status` (pg_search versions, indices,
+  documents, size, segments), `update-extension`, `sort-fields` (sort columns
+  for existing indices), and `missing SERVICE [--queue]` (records missing from
+  the search index, queued for indexing without re-indexing all of them).
+
 ## 0.4.1 (2026-12-06)
 
 - `terms` aggregations: documents without the field are no longer counted

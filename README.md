@@ -73,6 +73,23 @@ Performance against OpenSearch: [benchmark](benchmark/README.md).
 extras stay: InvenioRDM modules build queries with opensearch-dsl, client-side
 only; no OpenSearch server is needed.
 
+## Commands
+
+`invenio index …` (`init`, `destroy`, `check`, `create`, `delete`, `list`)
+works as with OpenSearch. `invenio paradedb …` adds what only ParadeDB has:
+
+| Command | What it does |
+|---|---|
+| `invenio paradedb status [--all]` | `pg_search`'s version in the database and on the server; the indices with their aliases, documents, size and index segments (`--all`: also empty ones) |
+| `invenio paradedb update-extension` | `ALTER EXTENSION pg_search UPDATE` when the server has a newer `pg_search` (needs the extension's owner) |
+| `invenio paradedb sort-fields [INDEX…] [--field F…]` | typed sort columns for existing indices (default: all indices, the sort options' fields) |
+| `invenio paradedb missing SERVICE [--queue] [--limit N]` | records of a service (`records`, `communities`, `users`, …) that are not deleted but missing from its search index; `--queue` sends them to the indexing queue |
+
+`missing` compares with what the service's `rebuild_index` would index: to
+fill gaps after failed indexing, `invenio paradedb missing records --queue`
+writes only the missing records, where `invenio rdm rebuild-all-indices`
+writes all of them again.
+
 ## Development
 
 ```bash

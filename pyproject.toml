@@ -53,6 +53,9 @@ dev = [
 [project.urls]
 Repository = "https://github.com/front-matter/invenio-search-paradedb"
 
+[project.entry-points."flask.commands"]
+paradedb = "invenio_search_paradedb.cli:paradedb"
+
 [project.entry-points."invenio_base.apps"]
 invenio_search_paradedb = "invenio_search_paradedb:InvenioSearchParadeDB"
 
