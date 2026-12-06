@@ -198,16 +198,23 @@ def test_cancelled_search_is_a_query_error(
 
     def short_timeout(dbapi_conn, record, proxy) -> None:
         with dbapi_conn.cursor() as cursor:
-            cursor.execute("SET statement_timeout = 1")
+            cursor.execute("SET statement_timeout = 200")
 
-    event.listen(paradedb_engine, "checkout", short_timeout)
-    try:
-        with pytest.raises(RequestError) as exc:
-            # wildcard runs in SQL: slower than 1 ms
-            corpus.search(index="rec", body={"query": WILDCARD, "size": 100})
-    finally:
-        event.remove(paradedb_engine, "checkout", short_timeout)
-        paradedb_engine.dispose()  # no pooled connection keeps the timeout
+    schema = quote_ident(corpus.schema)
+    with paradedb_engine.connect() as locker:
+        table = locker.execute(
+            text(f"SELECT table_name FROM {schema}._indices WHERE name = 'rec'")
+        ).scalar_one()
+        # the search waits for this lock until its statement_timeout
+        locker.execute(text(f"LOCK TABLE {schema}.{quote_ident(table)}"))
+        event.listen(paradedb_engine, "checkout", short_timeout)
+        try:
+            with pytest.raises(RequestError) as exc:
+                corpus.search(index="rec", body={"query": {"match_all": {}}})
+        finally:
+            event.remove(paradedb_engine, "checkout", short_timeout)
+            locker.rollback()
+    paradedb_engine.dispose()  # no pooled connection keeps the timeout
     assert exc.value.status_code == 400
     assert exc.value.error == "query_shard_exception"
     assert "statement_timeout" in str(exc.value.info)
