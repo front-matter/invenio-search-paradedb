@@ -644,9 +644,9 @@ def test_range_histogram_pushdown(ranges: ParadeDBClient, params: dict) -> None:
             {"p": {"gte": "2018-01-01"}},
             {"calendar_interval": "year", "extended_bounds": {"max": "2020"}},
         ),
-        (
+        (  # widening the span to the year 900 would need over 5,000 months
             {"p": {"gte": "0900-01-01", "lte": "0901-01-01"}},
-            {"calendar_interval": "year"},
+            {"calendar_interval": "month"},
         ),
         (  # open ranges whose bound counts cancel out: caught by the marker
             [{"p": {"gte": "2018-01-01"}}, {"p": {"lte": "2019-01-01"}}],
@@ -725,3 +725,46 @@ def test_terms_include_with_segments_missing_the_field(
     assert keys(found["types"]) == [("a", 1), ("b", 1)]
     assert not any("_aggm" in s or "MATERIALIZED" in s for s in statements)
     assert any('"seg"' in t for t in aggs_module._FILTER_KEYS_HERE)
+
+
+def test_range_histogram_outside_the_default_span(client: ParadeDBClient) -> None:
+    """Dates before 1900 widen the span; the histogram stays in ParadeDB."""
+    client.indices.create(index="old", body=BODY)
+    periods = [("1880-09-01", "1880-09-30"), ("2020-01-01", "2021-06-30")]
+    for i, (gte, lte) in enumerate(periods):
+        client.index(index="old", id=str(i), body={"period": {"gte": gte, "lte": lte}})
+    client.indices.refresh(index="old")
+    agg = {
+        "p": {
+            "date_histogram": {
+                "field": "period",
+                "calendar_interval": "year",
+                "format": "yyyy",
+            }
+        }
+    }
+    statements: list[str] = []
+
+    def capture(conn, cursor, statement, parameters, context, many) -> None:
+        statements.append(statement)
+
+    event.listen(client.engine, "before_cursor_execute", capture)
+    try:
+        fast = client.search(index="old", body={"size": 0, "aggs": agg})
+    finally:
+        event.remove(client.engine, "before_cursor_execute", capture)
+    client.aggregation_pushdown = False
+    try:
+        slow = client.search(index="old", body={"size": 0, "aggs": agg})
+    finally:
+        client.aggregation_pushdown = True
+    buckets = fast["aggregations"]["p"]["buckets"]
+    assert [
+        (b["key_as_string"], b["doc_count"]) for b in buckets if b["doc_count"]
+    ] == [
+        ("1880", 1),
+        ("2020", 1),
+        ("2021", 1),
+    ]
+    assert fast["aggregations"] == slow["aggregations"]
+    assert not any("MATERIALIZED" in s or "_aggm" in s for s in statements)

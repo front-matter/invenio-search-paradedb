@@ -10,6 +10,12 @@
   community search take seconds.
 - If ParadeDB still refuses the aggregations, only those filtering keys go to
   SQL; the others stay pushed down.
+- A `date_histogram` on a `date_range` field stays in ParadeDB when dates
+  fall outside 1900–2100 (e.g. records from the 1880s): the span widens to
+  the earliest and latest dates, up to 5,000 buckets. ParadeDB's range
+  buckets are matched by their bounds, as some versions add buckets (`*-*`).
+  Before, two old records sent the publication date facet of every
+  all-records search to SQL (3 s over 115,000 records).
 - The SQL engine writes the kept keys of a `terms` aggregation in one
   statement instead of one round trip per key.
 

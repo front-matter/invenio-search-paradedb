@@ -78,7 +78,8 @@ _RANGE_HISTOGRAM_PARAMS = {
     "order",
 }
 _RANGE_HISTOGRAM_UNITS = {"year", "quarter", "month"}
-_RANGE_HISTOGRAM_SPAN = (1900, 2100)  # years; dates outside go to SQL
+_RANGE_HISTOGRAM_SPAN = (1900, 2100)  # years; widened to the dates found
+_RANGE_HISTOGRAM_MAX_BUCKETS = 5_000  # beyond, the histogram goes to SQL
 # a pushed-down result that is not complete; SQL evaluates the aggregation
 _INCOMPLETE: Any = object()
 
@@ -291,6 +292,7 @@ class Aggregator:
         self._need_score = False
         self._used: set[str] | None = None  # value columns of one aggregation
         self._filter_here = False  # terms keys filtered here, not by Tantivy
+        self._spans: dict[str, tuple[int, int]] = {}  # widened histogram spans
 
     # -- public --------------------------------------------------------------
 
@@ -304,6 +306,14 @@ class Aggregator:
         if pushdown:
             pushed, refused = self._push_down_safely(pushdown)
             result.update(pushed)
+            widen = [
+                a
+                for a in pushdown
+                if a.type == "date_histogram" and result.get(a.name) is _INCOMPLETE
+            ]
+            if widen and self._widen_spans(widen):
+                again, _ = self._push_down_safely(widen)
+                result.update(again)
             # results ParadeDB refused or could not give in full go to SQL
             sql = [*sql, *refused]
             sql += [a for a in pushdown if result.get(a.name) is _INCOMPLETE]
@@ -458,6 +468,62 @@ class Aggregator:
             body["aggs"] = {c.name: self._tantivy(c, target) for c in agg.children}
         return body
 
+    def _widen_spans(self, aggs: list[Agg]) -> bool:
+        """Widen range ``date_histogram`` spans to the years of the dates.
+
+        Returns ``False`` if no span changes. Dates outside the default
+        span leave a histogram incomplete; one statement finds the earliest
+        start and latest end.
+        """
+        target = self.targets[0]
+        fields = []
+        for agg in aggs:
+            spec = self._spec(target, agg.params["field"])
+            assert spec is not None
+            fields.append(spec.index_field)
+        columns = ", ".join(
+            f"pdb.agg({self.params.bind(json.dumps(body), 'jsonb')})"
+            for field in fields
+            for body in (
+                {"min": {"field": f"{field}.gte"}},
+                {"max": {"field": f"{field}.lte"}},
+            )
+        )
+        try:
+            row = self.conn.execute(
+                text(
+                    f"SAVEPOINT {_PUSHDOWN_SAVEPOINT}; "
+                    f"SELECT {columns} FROM {target.table} AS t WHERE {target.where}"
+                ),
+                self.params.values,
+            ).one()
+        except DBAPIError as exc:
+            log.debug("pdb.agg refused", error=str(exc.orig).splitlines()[0])
+            self.conn.execute(text(f"ROLLBACK TO SAVEPOINT {_PUSHDOWN_SAVEPOINT}"))
+            return False
+        changed = False
+        for i, agg in enumerate(aggs):
+            low = (row[2 * i] or {}).get("value")
+            high = (row[2 * i + 1] or {}).get("value")
+            if low is None or high is None:
+                continue
+            try:
+                first = max(_from_pdb(low).year - 1, 1)
+                last = min(_from_pdb(high).year + 2, 9999)
+            except (OverflowError, OSError, ValueError):
+                continue
+            first = min(first, _RANGE_HISTOGRAM_SPAN[0])
+            last = max(last, _RANGE_HISTOGRAM_SPAN[1])
+            _, unit = self._interval(agg)
+            per_year = {"year": 1, "quarter": 4, "month": 12}[unit]  # type: ignore[index]
+            if (first, last) == self._spans.get(agg.name, _RANGE_HISTOGRAM_SPAN) or (
+                (last - first) * per_year > _RANGE_HISTOGRAM_MAX_BUCKETS
+            ):
+                continue
+            self._spans[agg.name] = (first, last)
+            changed = True
+        return changed
+
     def _push_down_safely(self, aggs: list[Agg]) -> tuple[dict[str, Any], list[Agg]]:
         """Push down ``aggs``; return the results and the aggregations refused.
 
@@ -549,7 +615,7 @@ class Aggregator:
         """Bucket intervals over the supported span, plus open ends."""
         _, unit = self._interval(agg)
         zone = parse_time_zone(agg.params.get("time_zone"))
-        first, last = _RANGE_HISTOGRAM_SPAN
+        first, last = self._spans.get(agg.name, _RANGE_HISTOGRAM_SPAN)
         sign, amount, u = _STEP[unit]  # type: ignore[index]
         edges = []
         k = datetime(first, 1, 1, tzinfo=zone)
@@ -640,8 +706,7 @@ class Aggregator:
             raw = value.get("value")
             if raw is None:
                 return {"value": None}
-            moment = datetime.fromtimestamp((raw + _PG_EPOCH_US) / 1_000_000, UTC)
-            return _date_value(moment, _java_format(agg.params.get("format")))
+            return _date_value(_from_pdb(raw), _java_format(agg.params.get("format")))
         if agg.type in ("cardinality", "value_count"):
             return {"value": int(value.get("value") or 0)}
         if agg.type == "stats":
@@ -673,12 +738,20 @@ class Aggregator:
         starts_agg, ends_agg, irregular = values
         if starts_agg is None or ends_agg is None:
             return self._empty(agg)  # empty table
-        starts = [b["doc_count"] for b in starts_agg.get("buckets", [])]
-        ends = [b["doc_count"] for b in ends_agg.get("buckets", [])]
         boundaries = self._range_boundaries(agg)
+        # by bounds, not position: some ParadeDB versions add buckets ("*-*")
+        wanted = [
+            (
+                None if low is None else float(_to_pdb(low)),
+                None if high is None else float(_to_pdb(high)),
+            )
+            for low, high in boundaries
+        ]
+        starts = _range_counts(starts_agg, wanted)
+        ends = _range_counts(ends_agg, wanted)
         if (
-            len(starts) != len(boundaries)
-            or len(ends) != len(boundaries)
+            starts is None
+            or ends is None
             or int((irregular or {}).get("value") or 0)
             or starts[0]
             or starts[-1]
@@ -1589,6 +1662,11 @@ def _date_fmt(fmt: str | None) -> str | None:
     return None
 
 
+def _from_pdb(value: float) -> datetime:
+    """A ParadeDB date fast field value (µs since 2000-01-01) as a datetime."""
+    return datetime.fromtimestamp((value + _PG_EPOCH_US) / 1_000_000, UTC)
+
+
 def _to_pdb(moment: datetime) -> int:
     """A datetime as a ParadeDB date value (µs since 2000-01-01)."""
     return round(moment.timestamp() * 1_000_000) - _PG_EPOCH_US
@@ -1627,6 +1705,21 @@ def _format_key(
             return {"key": float(key)}
         return {"key": _number(key)}
     return {"key": key}
+
+
+def _range_counts(
+    value: dict[str, Any], wanted: list[tuple[float | None, float | None]]
+) -> list[int] | None:
+    """Counts of a Tantivy range aggregation for the ``wanted`` bounds.
+
+    In order of ``wanted`` (from, to) pairs; ``None`` if one is missing.
+    """
+    found = {
+        (b.get("from"), b.get("to")): int(b.get("doc_count", 0))
+        for b in value.get("buckets", [])
+    }
+    counts = [found.get(bounds) for bounds in wanted]
+    return None if any(c is None for c in counts) else counts  # type: ignore[misc]
 
 
 def _filters_keys(agg: Agg, children: bool = True) -> bool:
