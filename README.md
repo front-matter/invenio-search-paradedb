@@ -83,6 +83,9 @@ uv run pytest
 uv run ruff check --fix . && uv run black .
 ```
 
+See [TESTING.md](TESTING.md) for the test layers (execution paths, Hypothesis
+properties, InvenioRDM suites, benchmarks) and how to run them.
+
 ## Logging
 
 Logs go to the standard-library logger `invenio_search_paradedb`, so

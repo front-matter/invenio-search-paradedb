@@ -1,5 +1,15 @@
 # Changes
 
+## Unreleased
+
+- `terms` aggregations: documents without the field are no longer counted
+  in `sum_other_doc_count` when ParadeDB's null bucket is cut off by `size`.
+- Range `date_histogram`s stay in ParadeDB when no matched document has the
+  field, no longer fail for dates in the year 9999, and remember their
+  widened span: later searches save two round trips.
+- Tests: execution path matrix (`tests/test_paths.py`) and Hypothesis
+  property tests (`tests/test_properties.py`); see TESTING.md.
+
 ## 0.4.0 (2026-12-06)
 
 - Searches report and bound the parts that run in SQL instead of inside
