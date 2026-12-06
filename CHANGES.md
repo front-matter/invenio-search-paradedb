@@ -1,5 +1,12 @@
 # Changes
 
+## 0.4.3 (2026-12-06)
+
+- A process forked from one that used the database (Celery's prefork
+  workers, after the pg_search check at startup) gets its own connections
+  instead of sharing the parent's pooled ones, which failed over TLS with
+  "SSL error: bad record mac".
+
 ## 0.4.2 (2026-12-06)
 
 - `invenio paradedb` commands: `status` (pg_search versions, indices,
