@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.4.2 (2026-12-06)
 
 - `invenio paradedb` commands: `status` (pg_search versions, indices,
   documents, size, segments), `update-extension`, `sort-fields` (sort columns
