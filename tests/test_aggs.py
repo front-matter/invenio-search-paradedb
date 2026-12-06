@@ -673,3 +673,55 @@ def test_inverted_range_is_rejected(ranges: ParadeDBClient) -> None:
     """Like OpenSearch, a range whose start is after its end is not indexed."""
     with pytest.raises(RequestError, match="greater than max value"):
         ranges.index(index="r", id="x", body={"p": {"gte": "2022", "lte": "2021"}})
+
+
+def test_terms_include_with_segments_missing_the_field(
+    client: ParadeDBClient,
+) -> None:
+    """Tantivy refuses include/exclude when a segment lacks the field; the
+    keys are filtered here instead, and the other aggregations stay in
+    ParadeDB."""
+    from invenio_search_paradedb import aggs as aggs_module
+
+    client.indices.create(index="seg", body=BODY)
+
+    def one_segment_per_write(dbapi_conn, record, proxy) -> None:
+        with dbapi_conn.cursor() as cursor:
+            cursor.execute("SET paradedb.global_mutable_segment_rows = 0")
+
+    event.listen(client.engine, "checkout", one_segment_per_write)
+    try:
+        for i, doc in enumerate(
+            [{"type": "a"}, {"type": "b", "tags": ["x", "y"]}, {"tags": ["x", "z"]}]
+        ):
+            client.index(index="seg", id=str(i), body=doc, refresh=True)
+    finally:
+        event.remove(client.engine, "checkout", one_segment_per_write)
+        client.engine.dispose()  # no pooled connection keeps the setting
+    body = {
+        "list": {"terms": {"field": "tags", "include": ["x", "z"]}},
+        "regex": {"terms": {"field": "tags", "exclude": "x"}},
+        "nested": {
+            "terms": {"field": "type", "include": "a|b"},
+            "aggs": {"inner": {"terms": {"field": "tags", "include": ["y"]}}},
+        },
+        "types": {"terms": {"field": "type"}},
+    }
+    statements: list[str] = []
+
+    def capture(conn, cursor, statement, parameters, context, many) -> None:
+        statements.append(statement)
+
+    event.listen(client.engine, "before_cursor_execute", capture)
+    try:
+        result = client.search(index="seg", body={"size": 0, "aggs": body})
+    finally:
+        event.remove(client.engine, "before_cursor_execute", capture)
+    found = result["aggregations"]
+    assert keys(found["list"]) == [("x", 2), ("z", 1)]
+    assert keys(found["regex"]) == [("y", 1), ("z", 1)]
+    assert keys(found["nested"]) == [("a", 1), ("b", 1)]
+    assert [keys(b["inner"]) for b in found["nested"]["buckets"]] == [[], [("y", 1)]]
+    assert keys(found["types"]) == [("a", 1), ("b", 1)]
+    assert not any("_aggm" in s or "MATERIALIZED" in s for s in statements)
+    assert any('"seg"' in t for t in aggs_module._FILTER_KEYS_HERE)

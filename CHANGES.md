@@ -1,5 +1,18 @@
 # Changes
 
+## Unreleased
+
+- `terms` aggregations with `include` or `exclude` work around a pg_search
+  0.27.1 error ("str_dict_column must exist for string column", when an index
+  segment has no values for the field): ParadeDB returns all keys and they are
+  filtered here. Before, the error sent all aggregations of the search to the
+  SQL engine; InvenioRDM Starter's subjects and file type facets made a
+  community search take seconds.
+- If ParadeDB still refuses the aggregations, only those filtering keys go to
+  SQL; the others stay pushed down.
+- The SQL engine writes the kept keys of a `terms` aggregation in one
+  statement instead of one round trip per key.
+
 ## 0.3.1 (2026-12-05)
 
 - Unsorted scans (`sort: ["_doc"]`, scroll, `helpers.scan`) return documents

@@ -82,6 +82,18 @@ _RANGE_HISTOGRAM_SPAN = (1900, 2100)  # years; dates outside go to SQL
 # a pushed-down result that is not complete; SQL evaluates the aggregation
 _INCOMPLETE: Any = object()
 
+# Tantivy fails a terms aggregation with ``include``/``exclude`` when a
+# segment has no values for the field ("str_dict_column must exist for string
+# column", pg_search 0.27.1). For these tables (remembered per process) the
+# aggregation asks for all buckets and the keys are filtered here.
+_FILTER_KEYS_HERE: set[str] = set()
+_ALL_TERMS = 65_000  # Tantivy's default bucket limit
+
+
+class _Incomplete(Exception):
+    """A pushed-down result that is not complete (see :data:`_INCOMPLETE`)."""
+
+
 # Bucket aggregations the SQL engine evaluates in one statement when they
 # have no sub-aggregations (filters need temporary tables).
 _DIRECT_TYPES = {
@@ -278,6 +290,7 @@ class Aggregator:
         self._filters: dict[int, str] = {}
         self._need_score = False
         self._used: set[str] | None = None  # value columns of one aggregation
+        self._filter_here = False  # terms keys filtered here, not by Tantivy
 
     # -- public --------------------------------------------------------------
 
@@ -289,14 +302,11 @@ class Aggregator:
         pushdown = [a for a in aggs if self._can_push_down(a)]
         sql = [a for a in aggs if a not in pushdown]
         if pushdown:
-            try:
-                result.update(self._push_down(pushdown))
-            except DBAPIError as exc:
-                log.debug("pdb.agg refused, using SQL", error=str(exc.orig))
-                self.conn.execute(text(f"ROLLBACK TO SAVEPOINT {_PUSHDOWN_SAVEPOINT}"))
-                sql = aggs
-            # results ParadeDB could not give in full are computed in SQL
-            sql = [*sql, *(a for a in pushdown if result.get(a.name) is _INCOMPLETE)]
+            pushed, refused = self._push_down_safely(pushdown)
+            result.update(pushed)
+            # results ParadeDB refused or could not give in full go to SQL
+            sql = [*sql, *refused]
+            sql += [a for a in pushdown if result.get(a.name) is _INCOMPLETE]
         direct = [a for a in sql if a.type in _DIRECT_TYPES and not a.children]
         if direct:
             result.update(self._evaluate_direct(direct))
@@ -436,12 +446,49 @@ class Aggregator:
             if k not in ("shard_size", "format", "precision_threshold")
         }
         p["field"] = spec.index_field
-        if agg.type == "terms":
+        if agg.type == "terms" and self._filter_here and _filters_keys(agg, False):
+            # all keys; _fix_tantivy applies include/exclude
+            p.pop("include", None)
+            p.pop("exclude", None)
+            p["size"] = _ALL_TERMS
+        elif agg.type == "terms":
             p["size"] = int(p.get("size", 10)) + 1  # room for the null bucket
         body: dict[str, Any] = {agg.type: p}
         if agg.children:
             body["aggs"] = {c.name: self._tantivy(c, target) for c in agg.children}
         return body
+
+    def _push_down_safely(self, aggs: list[Agg]) -> tuple[dict[str, Any], list[Agg]]:
+        """Push down ``aggs``; return the results and the aggregations refused.
+
+        If ParadeDB refuses the statement, aggregations that filter keys are
+        retried with the keys filtered here, then left to SQL, so that one
+        aggregation doesn't send all of them to the (slower) SQL engine.
+        """
+        table = self.targets[0].table
+        filtering = [a for a in aggs if _filters_keys(a)]
+        attempts: list[tuple[list[Agg], bool]] = []
+        if filtering and table not in _FILTER_KEYS_HERE:
+            attempts.append((aggs, False))
+        attempts.append((aggs, bool(filtering)))
+        if filtering and len(filtering) < len(aggs):
+            attempts.append(([a for a in aggs if a not in filtering], False))
+        native_failed = False
+        for chosen, filter_here in attempts:
+            self._filter_here = filter_here
+            try:
+                result = self._push_down(chosen)
+            except DBAPIError as exc:
+                log.debug("pdb.agg refused", error=str(exc.orig).splitlines()[0])
+                self.conn.execute(text(f"ROLLBACK TO SAVEPOINT {_PUSHDOWN_SAVEPOINT}"))
+                native_failed = native_failed or (bool(filtering) and not filter_here)
+                continue
+            finally:
+                self._filter_here = False
+            if filter_here and native_failed:
+                _FILTER_KEYS_HERE.add(table)
+            return result, [a for a in aggs if a not in chosen]
+        return {}, aggs
 
     def _push_down(self, aggs: list[Agg]) -> dict[str, Any]:
         target = self.targets[0]
@@ -467,7 +514,11 @@ class Aggregator:
                 parts = [next(values) for _ in agg_bodies]
                 result[agg.name] = self._range_histogram(agg, target, parts)
             else:
-                result[agg.name] = self._fix_tantivy(agg, target, next(values))
+                value = next(values)
+                try:
+                    result[agg.name] = self._fix_tantivy(agg, target, value)
+                except _Incomplete:
+                    result[agg.name] = _INCOMPLETE
         return result
 
     def _tantivy_bodies(self, agg: Agg, target: AggTarget) -> list[dict[str, Any]]:
@@ -525,6 +576,15 @@ class Aggregator:
             size = int(agg.params.get("size", 10))
             buckets = [b for b in value.get("buckets", []) if b.get("key") is not None]
             other = int(value.get("sum_other_doc_count", 0))
+            if self._filter_here and _filters_keys(agg, False):
+                if other:
+                    raise _Incomplete  # more keys than _ALL_TERMS
+                p = agg.params
+                buckets = [
+                    b
+                    for b in buckets
+                    if _included(b["key"], p.get("include"), p.get("exclude"))
+                ]
             other += sum(b["doc_count"] for b in buckets[size:])
             fixed = []
             for bucket in buckets[:size]:
@@ -1067,9 +1127,16 @@ class Aggregator:
                 for key, _ in buckets
             ]
             if rows:
-                placeholders = ", ".join(f":c{i}" for i in range(len(all_groups)))
+                # one statement (not one round trip per key)
+                arrays = ", ".join(
+                    f"CAST(:c{i} AS text[])" for i in range(len(all_groups))
+                )
                 self.conn.execute(
-                    text(f"INSERT INTO {kept_table} VALUES ({placeholders})"), rows
+                    text(f"INSERT INTO {kept_table} SELECT * FROM unnest({arrays})"),
+                    {
+                        f"c{i}": [row[f"c{i}"] for row in rows]
+                        for i in range(len(all_groups))
+                    },
                 )
             join = " AND ".join(
                 f"r.{g}::text IS NOT DISTINCT FROM k.{g}" for g in all_groups
@@ -1560,6 +1627,15 @@ def _format_key(
             return {"key": float(key)}
         return {"key": _number(key)}
     return {"key": key}
+
+
+def _filters_keys(agg: Agg, children: bool = True) -> bool:
+    """Whether ``agg`` filters terms keys with ``include`` or ``exclude``.
+
+    With ``children``, sub-aggregations count too.
+    """
+    own = agg.type == "terms" and ("include" in agg.params or "exclude" in agg.params)
+    return own or (children and any(_filters_keys(c) for c in agg.children))
 
 
 def _included(key: Any, include: Any, exclude: Any) -> bool:
