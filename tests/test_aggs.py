@@ -768,3 +768,22 @@ def test_range_histogram_outside_the_default_span(client: ParadeDBClient) -> Non
     ]
     assert fast["aggregations"] == slow["aggregations"]
     assert not any("MATERIALIZED" in s or "_aggm" in s for s in statements)
+
+
+@pytest.mark.parametrize("size", [1, 2])
+def test_terms_other_count_leaves_out_documents_without_the_field(
+    client: ParadeDBClient, size: int
+) -> None:
+    """ParadeDB ranks the documents without the field as a null bucket; cut
+    off by ``size``, they must not be counted as other keys (Hypothesis)."""
+    client.indices.create(index="nulls", body=BODY)
+    types = ["article"] * 3 + ["book"] * 3 + ["dataset"] * 2
+    for i, doc in enumerate([{}, *({"type": t} for t in types)]):
+        client.index(index="nulls", id=str(i), body=doc)
+    client.indices.refresh(index="nulls")
+    body = {"size": 0, "aggs": {"t": {"terms": {"field": "type", "size": size}}}}
+    fast = client.search(index="nulls", body=body)["aggregations"]["t"]
+    client.aggregation_pushdown = False
+    slow = client.search(index="nulls", body=body)["aggregations"]["t"]
+    assert fast == slow
+    assert fast["sum_other_doc_count"] == {1: 5, 2: 2}[size]

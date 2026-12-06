@@ -16,6 +16,7 @@ Two evaluation strategies, chosen per top-level aggregation:
 Both produce OpenSearch's response format.
 """
 
+import itertools
 import json
 import re
 import zlib
@@ -299,6 +300,7 @@ class Aggregator:
         self._need_score = False
         self._used: set[str] | None = None  # value columns of one aggregation
         self._filter_here = False  # terms keys filtered here, not by Tantivy
+        self._all_keys: set[int] = set()  # terms aggs (ids) asked for all keys
         self._spans: dict[str, tuple[int, int]] = {}  # widened histogram spans
 
     # -- public --------------------------------------------------------------
@@ -574,8 +576,8 @@ class Aggregator:
             if k not in ("shard_size", "format", "precision_threshold")
         }
         p["field"] = spec.index_field
-        if agg.type == "terms" and self._filter_here and _filters_keys(agg, False):
-            # all keys; _fix_tantivy applies include/exclude
+        if self._wants_all_keys(agg):
+            # all keys; _fix_tantivy applies include/exclude and size
             p.pop("include", None)
             p.pop("exclude", None)
             p["size"] = _ALL_TERMS
@@ -585,6 +587,13 @@ class Aggregator:
         if agg.children:
             body["aggs"] = {c.name: self._tantivy(c, target) for c in agg.children}
         return body
+
+    def _wants_all_keys(self, agg: Agg) -> bool:
+        """Whether ParadeDB returns all keys of this terms aggregation."""
+        return agg.type == "terms" and (
+            id(agg) in self._all_keys
+            or (self._filter_here and _filters_keys(agg, False))
+        )
 
     def _widen_spans(self, aggs: list[Agg]) -> bool:
         """Widen range ``date_histogram`` spans to the years of the dates.
@@ -692,14 +701,44 @@ class Aggregator:
             ),
             self.params.values,
         ).one()
-        values = iter(row)
+        values = list(row)
+        # Documents without the field form a null bucket, ranked like any
+        # other: cut off by ``size``, they are counted in sum_other_doc_count.
+        # Ask for all keys of those aggregations, to count the others here.
+        offsets = itertools.accumulate((len(b) for b in bodies), initial=0)
+        cut = [
+            (i, offset)
+            for i, (agg, offset) in enumerate(zip(aggs, offsets, strict=False))
+            if agg.type != "date_histogram" and _null_cut_off(agg, values[offset])
+        ]
+        if cut:
+            for i, _ in cut:
+                self._all_keys.update(_terms_ids(aggs[i]))
+            again = self.conn.execute(
+                text(
+                    "SELECT "
+                    + ", ".join(
+                        "pdb.agg("
+                        + self.params.bind(
+                            json.dumps(self._tantivy(aggs[i], target)), "jsonb"
+                        )
+                        + ")"
+                        for i, _ in cut
+                    )
+                    + f" FROM {target.table} AS t WHERE {target.where}"
+                ),
+                self.params.values,
+            ).one()
+            for (_, offset), value in zip(cut, again, strict=True):
+                values[offset] = value
+        values_iter = iter(values)
         result = {}
         for agg, agg_bodies in zip(aggs, bodies, strict=True):
             if agg.type == "date_histogram":
-                parts = [next(values) for _ in agg_bodies]
+                parts = [next(values_iter) for _ in agg_bodies]
                 result[agg.name] = self._range_histogram(agg, target, parts)
             else:
-                value = next(values)
+                value = next(values_iter)
                 try:
                     result[agg.name] = self._fix_tantivy(agg, target, value)
                 except _Incomplete:
@@ -761,7 +800,7 @@ class Aggregator:
             size = int(agg.params.get("size", 10))
             buckets = [b for b in value.get("buckets", []) if b.get("key") is not None]
             other = int(value.get("sum_other_doc_count", 0))
-            if self._filter_here and _filters_keys(agg, False):
+            if self._wants_all_keys(agg):
                 if other:
                     raise _Incomplete  # more keys than _ALL_TERMS
                 p = agg.params
@@ -1839,6 +1878,38 @@ def _range_counts(
     }
     counts = [found.get(bounds) for bounds in wanted]
     return None if any(c is None for c in counts) else counts  # type: ignore[misc]
+
+
+def _null_cut_off(agg: Agg, value: Any) -> bool:
+    """Whether a terms result may count missing values as other keys.
+
+    True if, in the result or a sub-result, keys were cut off and the null
+    bucket (documents without the field) may be among them.
+    """
+    if not isinstance(value, dict):
+        return False
+    buckets = value.get("buckets")
+    if not isinstance(buckets, list):
+        return False
+    if (
+        agg.type == "terms"
+        and int(value.get("sum_other_doc_count") or 0)
+        and all(b.get("key") is not None for b in buckets)
+    ):
+        return True
+    return any(
+        _null_cut_off(child, bucket.get(child.name))
+        for bucket in buckets
+        for child in agg.children
+    )
+
+
+def _terms_ids(agg: Agg) -> set[int]:
+    """The terms aggregations of a tree, by id."""
+    ids = {id(agg)} if agg.type == "terms" else set()
+    for child in agg.children:
+        ids |= _terms_ids(child)
+    return ids
 
 
 def _filters_keys(agg: Agg, children: bool = True) -> bool:
