@@ -36,6 +36,7 @@ dependencies = [
 # Structured logging; without it, the standard library logger is used.
 structlog = ["structlog>=25.1.0"]
 tests = [
+  "hypothesis>=6.100",
   # pytest-invenio (pytest<9) is left out until it supports pytest 9; the
   # tests here do not use its fixtures.
   "pytest>=9.0.3",
@@ -46,6 +47,7 @@ dev = [
   "black>=25.1",
   "ruff>=0.9",
   "pytest>=9.0.3",
+  "hypothesis>=6.100",
 ]
 
 [project.urls]

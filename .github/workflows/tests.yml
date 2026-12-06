@@ -27,6 +27,8 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       PARADEDB_TEST_URI: postgresql+psycopg2://invenio:invenio@localhost:5432/invenio
+      # Hypothesis: 50 examples per property, the same each run (TESTING.md)
+      HYPOTHESIS_PROFILE: ci
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6

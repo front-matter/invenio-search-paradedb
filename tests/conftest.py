@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from flask import Flask
+from hypothesis import HealthCheck, settings
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
@@ -14,6 +15,17 @@ from invenio_search_paradedb.client import ParadeDBClient
 from invenio_search_paradedb.ddl import quote_ident
 
 V14 = Path(__file__).parent / "fixtures" / "v14"
+
+# Hypothesis profiles (HYPOTHESIS_PROFILE): property tests against the
+# database index documents for every example, so examples are few by default.
+_PROFILE = {
+    "deadline": None,  # database round trips vary
+    "suppress_health_check": [HealthCheck.too_slow],
+}
+settings.register_profile("dev", max_examples=20, **_PROFILE)
+settings.register_profile("ci", max_examples=50, derandomize=True, **_PROFILE)
+settings.register_profile("thorough", max_examples=1000, **_PROFILE)
+settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "dev"))
 
 
 def v14_files(kind: str | None = None) -> list[Path]:

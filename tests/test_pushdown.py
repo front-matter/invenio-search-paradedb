@@ -40,7 +40,9 @@ def corpus(paradedb_engine: Engine) -> Iterator[ParadeDBClient]:
         conn.execute(text(f"DROP SCHEMA IF EXISTS {quote_ident(schema)} CASCADE"))
 
 
-def plans(client: ParadeDBClient, body: dict[str, Any]) -> dict[str, str]:
+def plans(
+    client: ParadeDBClient, body: dict[str, Any], index: str = "rec"
+) -> dict[str, str]:
     """``EXPLAIN`` of the hits and the aggregation statements of a search."""
     statements: list[str] = []
 
@@ -49,7 +51,7 @@ def plans(client: ParadeDBClient, body: dict[str, Any]) -> dict[str, str]:
 
     event.listen(client.engine, "before_cursor_execute", capture)
     try:
-        client.search(index="rec", body=body)
+        client.search(index=index, body=body)
     finally:
         event.remove(client.engine, "before_cursor_execute", capture)
     found = {
