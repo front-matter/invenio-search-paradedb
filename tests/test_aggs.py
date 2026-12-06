@@ -787,3 +787,65 @@ def test_terms_other_count_leaves_out_documents_without_the_field(
     slow = client.search(index="nulls", body=body)["aggregations"]["t"]
     assert fast == slow
     assert fast["sum_other_doc_count"] == {1: 5, 2: 2}[size]
+
+
+YEARLY = {"field": "period", "calendar_interval": "year", "format": "yyyy"}
+
+
+def test_range_histogram_without_values_stays_in_paradedb(
+    client: ParadeDBClient,
+) -> None:
+    """ParadeDB leaves out the ranges when no matched document has the field."""
+    from invenio_search_paradedb.fallback import FallbackPolicy
+
+    client.indices.create(index="novalues", body=BODY)
+    client.index(index="novalues", id="1", body={"type": "book"}, refresh=True)
+    client.fallback = FallbackPolicy(mode="error")
+    body = {"size": 0, "aggs": {"p": {"date_histogram": YEARLY}}}
+    result = client.search(index="novalues", body=body)["aggregations"]
+    assert result == {"p": {"buckets": []}}
+
+
+def test_range_histogram_up_to_year_9999(client: ParadeDBClient) -> None:
+    """The year 9999 is left to SQL, which stops at the last valid date."""
+    client.indices.create(index="late", body=BODY)
+    client.index(
+        index="late",
+        id="1",
+        body={"period": {"gte": "9998-06-01", "lte": "9999-12-31"}},
+        refresh=True,
+    )
+    body = {"size": 0, "aggs": {"p": {"date_histogram": YEARLY}}}
+    buckets = client.search(index="late", body=body)["aggregations"]["p"]["buckets"]
+    assert [(b["key_as_string"], b["doc_count"]) for b in buckets] == [
+        ("9998", 1),
+        ("9999", 1),
+    ]
+
+
+def test_widened_span_is_remembered(client: ParadeDBClient) -> None:
+    """Later searches start with the span: no extra round trips to widen."""
+    client.indices.create(index="old", body=BODY)
+    client.index(
+        index="old",
+        id="1",
+        body={"period": {"gte": "1880-09-01", "lte": "1880-09-30"}},
+        refresh=True,
+    )
+    body = {"size": 0, "aggs": {"p": {"date_histogram": YEARLY}}}
+    statements: list[str] = []
+
+    def capture(conn, cursor, statement, parameters, context, many) -> None:
+        statements.append(cursor.mogrify(statement, parameters).decode())
+
+    counts = []
+    event.listen(client.engine, "before_cursor_execute", capture)
+    try:
+        for _ in range(2):
+            statements.clear()
+            result = client.search(index="old", body=body)["aggregations"]["p"]
+            assert [b["key_as_string"] for b in result["buckets"]] == ["1880"]
+            counts.append(sum('"min"' in s for s in statements))
+    finally:
+        event.remove(client.engine, "before_cursor_execute", capture)
+    assert counts == [1, 0]  # the span (min and max) is looked up once

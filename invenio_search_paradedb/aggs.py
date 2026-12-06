@@ -92,6 +92,11 @@ _INCOMPLETE: Any = object()
 # column", pg_search 0.27.1). For these tables (remembered per process) the
 # aggregation asks for all buckets and the keys are filtered here.
 _FILTER_KEYS_HERE: set[str] = set()
+
+# Spans (first, last year) range date histograms were widened to, per table,
+# field and interval (remembered per process): later searches start with
+# them instead of paying two more round trips to widen again.
+_KNOWN_SPANS: dict[tuple[str, str, str], tuple[int, int]] = {}
 _ALL_TERMS = 65_000  # Tantivy's default bucket limit
 
 
@@ -635,21 +640,41 @@ class Aggregator:
             if low is None or high is None:
                 continue
             try:
+                # the bucket after the last edge must be a valid date too
                 first = max(_from_pdb(low).year - 1, 1)
-                last = min(_from_pdb(high).year + 2, 9999)
+                last = min(_from_pdb(high).year + 2, 9998)
             except (OverflowError, OSError, ValueError):
                 continue
             first = min(first, _RANGE_HISTOGRAM_SPAN[0])
             last = max(last, _RANGE_HISTOGRAM_SPAN[1])
             _, unit = self._interval(agg)
             per_year = {"year": 1, "quarter": 4, "month": 12}[unit]  # type: ignore[index]
-            if (first, last) == self._spans.get(agg.name, _RANGE_HISTOGRAM_SPAN) or (
+            current = self._span(agg)
+            wider = (min(first, current[0]), max(last, current[1]))
+            if (wider[1] - wider[0]) * per_year <= _RANGE_HISTOGRAM_MAX_BUCKETS:
+                first, last = wider  # also covers what earlier searches found
+            if (first, last) == current or (
                 (last - first) * per_year > _RANGE_HISTOGRAM_MAX_BUCKETS
             ):
                 continue
             self._spans[agg.name] = (first, last)
+            _KNOWN_SPANS[self._span_key(agg)] = (first, last)
             changed = True
         return changed
+
+    def _span_key(self, agg: Agg) -> tuple[str, str, str]:
+        _, unit = self._interval(agg)
+        return (self.targets[0].table, agg.params["field"], str(unit))
+
+    def _span(self, agg: Agg) -> tuple[int, int]:
+        """The span (first, last year) of a range date histogram's buckets."""
+        if agg.name in self._spans:
+            return self._spans[agg.name]
+        if len(self.targets) == 1:
+            known = _KNOWN_SPANS.get(self._span_key(agg))
+            if known is not None:
+                return known
+        return _RANGE_HISTOGRAM_SPAN
 
     def _push_down_safely(self, aggs: list[Agg]) -> tuple[dict[str, Any], list[Agg]]:
         """Push down ``aggs``; return the results and the aggregations refused.
@@ -773,7 +798,7 @@ class Aggregator:
         """Bucket intervals over the supported span, plus open ends."""
         _, unit = self._interval(agg)
         zone = parse_time_zone(agg.params.get("time_zone"))
-        first, last = self._spans.get(agg.name, _RANGE_HISTOGRAM_SPAN)
+        first, last = self._span(agg)
         sign, amount, u = _STEP[unit]  # type: ignore[index]
         edges = []
         k = datetime(first, 1, 1, tzinfo=zone)
@@ -1491,11 +1516,14 @@ class Aggregator:
             result.append(
                 (k.astimezone(UTC), counts.get(k.astimezone(UTC), counts.get(k, 0)))
             )
-            if kind == "calendar":
-                sign, amount, u = _STEP[unit]  # type: ignore[index]
-                k = _apply(k, sign, amount, u)
-            else:
-                k = k + timedelta(seconds=float(unit))
+            try:
+                if kind == "calendar":
+                    sign, amount, u = _STEP[unit]  # type: ignore[index]
+                    k = _apply(k, sign, amount, u)
+                else:
+                    k = k + timedelta(seconds=float(unit))
+            except (OverflowError, ValueError):
+                break  # past the year 9999
         return result
 
     def _bucket_response(
@@ -1877,7 +1905,12 @@ def _range_counts(
         for b in value.get("buckets", [])
     }
     counts = [found.get(bounds) for bounds in wanted]
-    return None if any(c is None for c in counts) else counts  # type: ignore[misc]
+    if any(c is None for c in counts):
+        if not any(found.values()):
+            # no matched document has the field: ParadeDB leaves out ranges
+            return [0] * len(wanted)
+        return None
+    return counts  # type: ignore[return-value]
 
 
 def _null_cut_off(agg: Agg, value: Any) -> bool:
