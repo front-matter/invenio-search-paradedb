@@ -1,5 +1,15 @@
 # Changes
 
+## Unreleased
+
+- Settings that re-project documents (`index.paradedb.field_names`,
+  `index.paradedb.sort_fields` without new columns) write them in batches of
+  500, each in its own transaction, before the settings take effect; then
+  documents written meanwhile are re-projected again, once transactions that
+  may have used the old settings have ended. 0.4.4 wrote them in one
+  transaction, which ran a ParadeDB Cloud server out of memory with 55,000
+  documents (`invenio paradedb field-names`).
+
 ## 0.4.4 (2026-12-06)
 
 - `exists` (and `field:*`) on text fields runs in ParadeDB: documents list

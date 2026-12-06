@@ -128,3 +128,96 @@ def test_field_names_command(client: ParadeDBClient) -> None:
     assert result.output.strip() == "old: all text fields"
     client.fallback = FallbackPolicy(mode="error")
     assert ids(client, "old", {"exists": {"field": "name"}}) == ["full"]
+
+
+def test_settings_reproject_in_batches_of_their_own(
+    client: ParadeDBClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """pg_search keeps a transaction's index changes in memory: a large
+    index is re-projected a batch per transaction, not in one."""
+    from invenio_search_paradedb import indices
+
+    monkeypatch.setattr(indices, "REPROJECT_BATCH_SIZE", 2)
+    load(client, "old", {"index.paradedb.field_names": False})
+    commits_with_updates: list[int] = []
+    updates = 0
+
+    def on_update(conn, cursor, statement, parameters, context, many) -> None:
+        nonlocal updates
+        if statement.startswith("UPDATE") and "AND seq_no = %(seq_no)s" in statement:
+            updates += 1  # documents, not the catalog
+
+    def on_commit(conn) -> None:
+        nonlocal updates
+        if updates:
+            commits_with_updates.append(updates)
+            updates = 0
+
+    event.listen(client.engine, "before_cursor_execute", on_update)
+    event.listen(client.engine, "commit", on_commit)
+    try:
+        client.indices.put_settings(
+            index="old", body={"index.paradedb.field_names": ["title"]}
+        )
+    finally:
+        event.remove(client.engine, "before_cursor_execute", on_update)
+        event.remove(client.engine, "commit", on_commit)
+    # 4 documents with a title, 2 per batch: 2 transactions with one update
+    assert commits_with_updates == [1, 1]
+    client.fallback = FallbackPolicy(mode="error")
+    assert ids(client, "old", {"exists": {"field": "title"}}) == [
+        "empty",
+        "full",
+        "list",
+    ]
+
+
+def test_documents_written_meanwhile_get_the_list(
+    client: ParadeDBClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document written with the old settings while the others are
+    re-projected is re-projected once more after the switch."""
+    from invenio_search_paradedb import indices
+
+    monkeypatch.setattr(indices, "REPROJECT_BATCH_SIZE", 2)
+    load(client, "old", {"index.paradedb.field_names": False})
+    written = False
+
+    def write_meanwhile(conn, cursor, statement, parameters, context, many) -> None:
+        nonlocal written
+        if "AND seq_no = %(seq_no)s" in statement and not written:
+            written = True  # first batch: another writer, old settings
+            client.index(index="old", id="late", body={"name": "Late"})
+            client.index(index="old", id="full", body={"name": "Changed"})
+
+    event.listen(client.engine, "before_cursor_execute", write_meanwhile)
+    try:
+        client.indices.put_settings(
+            index="old", body={"index.paradedb.field_names": ["name"]}
+        )
+    finally:
+        event.remove(client.engine, "before_cursor_execute", write_meanwhile)
+    client.indices.refresh(index="old")
+    client.fallback = FallbackPolicy(mode="error")
+    # name is text only (title has a keyword subfield, exists found anyway)
+    assert ids(client, "old", {"exists": {"field": "name"}}) == ["full", "late"]
+
+
+def test_switch_waits_for_older_transactions(client: ParadeDBClient) -> None:
+    """Transactions that started before the switch may still write with the
+    old settings; the switch waits for them (here: gives up after 0.3 s)."""
+    import time
+
+    from sqlalchemy import text
+
+    load(client, "old", {"index.paradedb.field_names": False})
+    with client.engine.connect() as other:
+        other.execute(text("SELECT 1"))  # an open transaction
+        before = other.execute(text("SELECT clock_timestamp()")).scalar_one()
+        start = time.monotonic()
+        client.indices._wait_for_transactions(before=before, timeout=0.3)
+        assert time.monotonic() - start >= 0.3
+        other.rollback()
+    start = time.monotonic()
+    client.indices._wait_for_transactions(before=before, timeout=5)
+    assert time.monotonic() - start < 1

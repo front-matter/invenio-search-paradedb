@@ -191,7 +191,10 @@ invenio paradedb field-names           # all text fields: every document
 ```
 
 Writing many documents produces WAL in proportion; on a small hosted
-database, start with the fields you need.
+database, start with the fields you need. Use 0.4.5 or later: 0.4.4 wrote
+all documents in one transaction, which ran a ParadeDB Cloud server out of
+memory; 0.4.5 writes batches of 500, each in its own transaction, and
+switches the setting on afterwards. Searches and writes go on meanwhile.
 
 ## Upgrading from invenio-search-paradedb 0.1
 

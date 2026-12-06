@@ -4,6 +4,7 @@ Implements the subset of ``opensearchpy.client.IndicesClient`` that
 invenio-search, its CLI and the InvenioRDM v14 modules call.
 """
 
+import time
 from collections.abc import Iterable
 from copy import deepcopy
 from fnmatch import fnmatchcase
@@ -437,14 +438,9 @@ class IndicesClient:
     ) -> int:
         """Recompute projection columns, for rows containing ``sources``."""
         table = self.catalog.table(record.table_name)
-        params: dict[str, Any] = {}
-        condition = "TRUE"
-        if sources is not None:
-            clauses = []
-            for i, source in enumerate(sources):
-                params[f"p{i}"] = _json_path(source)
-                clauses.append(f"jsonb_path_exists(doc, CAST(:p{i} AS jsonpath))")
-            condition = "(" + " OR ".join(clauses) + ")"
+        condition, params = (
+            ("TRUE", {}) if sources is None else _source_condition(sources)
+        )
         types = layout.column_types()
         columns = list(types)
         assignments = ", ".join(
@@ -513,15 +509,47 @@ class IndicesClient:
                 "for open indices",
             )
         with self.catalog.begin() as conn:
-            for name in self.catalog.resolve(conn, index):
-                record = self.catalog.get_index(conn, name, for_update=True)
+            names = list(self.catalog.resolve(conn, index))
+        for name in names:
+            self._put_index_settings(name, update)
+        return ack()
+
+    def _put_index_settings(self, name: str, update: dict[str, Any]) -> None:
+        """Apply settings to one index, re-projecting documents as needed.
+
+        Without new columns, documents are re-projected in batches of their
+        own transactions before the settings take effect, so that a large
+        index isn't written in one transaction (pg_search keeps a
+        transaction's index changes in memory; the server can run out).
+        Documents written meanwhile are re-projected once more after
+        transactions that may have used the old settings have ended.
+        """
+        catalog = self.catalog
+        with catalog.begin() as conn:
+            record = catalog.get_index(conn, name)
+            assert record is not None
+            settings = merge_settings(record.settings, update)
+            layout = translate({"mappings": record.mappings, "settings": settings})
+            # documents with newly listed text fields get their list
+            listed = layout.field_names - catalog.layout(record).field_names
+            sources = sorted({layout.fields[p].source for p in listed})
+            sort_changed = sort_fields(settings) != sort_fields(record.settings)
+            needs_columns = bool(
+                set(layout.column_types())
+                - self._projection_columns(conn, record.table_name)
+            )
+            table = catalog.table(record.table_name)
+            start = conn.execute(
+                text(f"SELECT coalesce(max(seq_no), 0) FROM {table}")
+            ).scalar_one()
+        if needs_columns or not (sort_changed or sources):
+            # new columns (DDL, BM25 rebuild) or nothing to re-project: one
+            # transaction, as before
+            with catalog.begin() as conn:
+                record = catalog.get_index(conn, name, for_update=True)
                 assert record is not None
                 settings = merge_settings(record.settings, update)
-                layout = translate({"mappings": record.mappings, "settings": settings})
-                # documents with newly listed text fields get their list
-                listed = layout.field_names - self.catalog.layout(record).field_names
-                sources = sorted({layout.fields[p].source for p in listed})
-                if sort_fields(settings) != sort_fields(record.settings) or sources:
+                if sort_changed or sources:
                     added, count = self._sync_columns(conn, record, layout, sources)
                     log.info(
                         "settings applied",
@@ -530,8 +558,117 @@ class IndicesClient:
                         field_names=sorted(listed),
                         reprojected=count,
                     )
-                self.catalog.update_index(conn, name, settings=settings)
-        return ack()
+                catalog.update_index(conn, name, settings=settings)
+            return
+        condition, params = ("TRUE", {}) if sort_changed else _source_condition(sources)
+        count = self._reproject_batches(record, layout, condition, params)
+        with catalog.begin() as conn:
+            current = catalog.get_index(conn, name, for_update=True)
+            assert current is not None
+            if (current.settings, current.mappings) != (
+                record.settings,
+                record.mappings,
+            ):
+                raise search_error(
+                    409,
+                    "concurrent_modification_exception",
+                    f"index [{name}] changed while its settings were applied",
+                    index=name,
+                )
+            catalog.update_index(conn, name, settings=settings)
+        with catalog.engine.connect() as conn:
+            applied = conn.execute(text("SELECT clock_timestamp()")).scalar_one()
+        self._wait_for_transactions(before=applied)
+        count += self._reproject_batches(
+            record, layout, "t.seq_no > :start", {"start": start}
+        )
+        log.info(
+            "settings applied",
+            index=name,
+            field_names=sorted(listed),
+            reprojected=count,
+        )
+
+    def _reproject_batches(
+        self,
+        record: IndexRecord,
+        layout: IndexLayout,
+        condition: str,
+        params: dict[str, Any],
+    ) -> int:
+        """Re-project the rows matching ``condition``, a transaction per batch.
+
+        A row written again since it was read (another ``seq_no``) is left
+        as it is: its writer projected it.
+        """
+        table = self.catalog.table(record.table_name)
+        types = layout.column_types()
+        columns = list(types)
+        assignments = ", ".join(
+            f"{quote_ident(c)} = CAST(:{c} AS {types[c]})" for c in columns
+        )
+        update = text(
+            f"UPDATE {table} SET {assignments} WHERE id = :id AND seq_no = :seq_no"
+        )
+        select = text(
+            f"SELECT t.id, t.seq_no, t.doc FROM {table} AS t WHERE {condition} "
+            "AND t.id > :last ORDER BY t.id LIMIT :limit"
+        )
+        last, count = "", 0
+        while True:
+            with self.catalog.begin() as conn:
+                rows = conn.execute(
+                    select, {**params, "last": last, "limit": REPROJECT_BATCH_SIZE}
+                ).all()
+                if not rows:
+                    return count
+                batch = []
+                for row in rows:
+                    try:
+                        projections, _ = layout.project(row.doc)
+                    except MapperParsingError as exc:
+                        raise search_error(
+                            400,
+                            "mapper_parsing_exception",
+                            f"document [{row.id}] cannot be indexed with the new "
+                            f"settings: {exc.reason}",
+                        ) from exc
+                    values: dict[str, Any] = {"id": row.id, "seq_no": row.seq_no}
+                    for c in columns:
+                        values[c] = column_value(types[c], projections.get(c))
+                    batch.append(values)
+                conn.execute(update, batch)
+            count += len(rows)
+            last = rows[-1].id
+
+    def _wait_for_transactions(self, before: Any, timeout: float = 120.0) -> None:
+        """Wait until the transactions that started ``before`` have ended.
+
+        Writers among them may have used the old settings. Polls
+        pg_stat_activity (there is no event to wait for); gives up with a
+        warning after ``timeout`` seconds, e.g. for a session left idle in a
+        transaction.
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            with self.catalog.engine.connect() as conn:
+                running = conn.execute(
+                    text(
+                        "SELECT count(*) FROM pg_stat_activity "
+                        "WHERE datname = current_database() "
+                        "AND pid <> pg_backend_pid() AND xact_start < :before"
+                    ),
+                    {"before": before},
+                ).scalar_one()
+            if not running:
+                return
+            if time.monotonic() > deadline:
+                log.warning(
+                    "settings applied while older transactions still run",
+                    transactions=running,
+                )
+                return
+            time.sleep(0.2)
 
     # -- aliases -----------------------------------------------------------
 
@@ -807,3 +944,10 @@ def _plural(args: dict[str, Any], singular: str, plural: str) -> list[str]:
 
 def _sort_types(layout: IndexLayout) -> dict[str, str]:
     return {c: sort.sql_type for c, sort in layout.sort_columns.items()}
+
+
+def _source_condition(sources: list[str]) -> tuple[str, dict[str, Any]]:
+    """SQL: the document contains one of ``sources`` (JSON paths)."""
+    params = {f"p{i}": _json_path(source) for i, source in enumerate(sources)}
+    clauses = [f"jsonb_path_exists(doc, CAST(:{p} AS jsonpath))" for p in params]
+    return "(" + " OR ".join(clauses) + ")", params
