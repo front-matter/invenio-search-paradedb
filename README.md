@@ -4,7 +4,7 @@ A search backend for Invenio/InvenioRDM v14 that uses PostgreSQL with the
 [ParadeDB](https://github.com/paradedb/paradedb) `pg_search` extension (BM25)
 instead of OpenSearch.
 
-**Status:** alpha (0.3.3). See [CHANGES.md](CHANGES.md) and [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md).
+**Status:** alpha (0.4.0). See [CHANGES.md](CHANGES.md) and [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md).
 
 > **Needs the invenio-search fork.** invenio-search selects search backends
 > through an interface that is not released yet (proposed upstream). Until it

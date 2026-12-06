@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.4.0 (2026-12-06)
 
 - Searches report and bound the parts that run in SQL instead of inside
   ParadeDB (see "SQL fallbacks" in the README):
