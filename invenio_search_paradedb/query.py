@@ -39,7 +39,15 @@ from ._logging import get_logger
 from .analysis import Tokenizer
 from .datemath import resolve, to_rfc3339
 from .exceptions import MapperParsingError, UnsupportedQueryError
-from .mapping import FieldSpec, IndexLayout, Kind, normalize_boolean, normalize_number
+from .mapping import (
+    FIELD_NAMES,
+    KW_COLUMN,
+    FieldSpec,
+    IndexLayout,
+    Kind,
+    normalize_boolean,
+    normalize_number,
+)
 
 log = get_logger()
 
@@ -871,6 +879,13 @@ class QueryCompiler:
             )
         if spec.tokenizer.kind in ("literal", "literal_normalized"):
             return self._leaf(spec, "pdb.exists()")
+        if spec.path in self.layout.field_names:
+            # the documents list their text fields (index.paradedb.field_names)
+            return Leaf(
+                f't."{KW_COLUMN}" ->> {self.bind(FIELD_NAMES)}',
+                self.bind(f"{KW_COLUMN}.{FIELD_NAMES}"),
+                f"pdb.term({self.bind(spec.path)})",
+            ).node()
         # only fast (literal) JSON fields support exists queries
         return Node(sql=f't."{spec.column}" ? {self.bind(spec.path)}')
 

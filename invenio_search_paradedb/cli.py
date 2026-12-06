@@ -151,6 +151,33 @@ def sort_fields(indices: tuple[str, ...], fields: tuple[str, ...]) -> None:
         click.echo(f"{name}: {', '.join(chosen) or '(none)'}")
 
 
+@paradedb.command("field-names")
+@click.argument("indices", nargs=-1)
+@click.option(
+    "--field",
+    "fields",
+    multiple=True,
+    help="Text field to list, e.g. metadata.funding.funder.name (repeatable); "
+    "default: all text fields.",
+)
+@with_appcontext
+def field_names_command(indices: tuple[str, ...], fields: tuple[str, ...]) -> None:
+    """Let exists queries on text fields run in ParadeDB (existing indices).
+
+    Documents list which text fields they have (index.paradedb.field_names),
+    as new indices do by default. Only the documents that contain the newly
+    listed fields are re-projected; each index is locked meanwhile.
+    """
+    client = _client()
+    value: bool | list[str] = list(fields) or True
+    names = list(indices) or sorted(client.indices.get(index="*"))
+    for name in names:
+        client.indices.put_settings(
+            index=name, body={"index.paradedb.field_names": value}
+        )
+        click.echo(f"{name}: {', '.join(fields) or 'all text fields'}")
+
+
 def missing_ids(client: ParadeDBClient, alias: str, ids: Iterable[str]) -> list[str]:
     """The ``ids`` without a document in any index behind ``alias``."""
     schema = quote_ident(client.schema)

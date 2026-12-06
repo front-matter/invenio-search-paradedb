@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `exists` (and `field:*`) on text fields runs in ParadeDB: documents list
+  the text fields they have under `_field_names`, like OpenSearch, when
+  `index.paradedb.field_names` is set (default for new indices: all text
+  fields; a list selects fields). `invenio paradedb field-names` sets it on
+  existing indices and re-projects only the documents containing the fields.
 - A search the database cancels (`statement_timeout`) fails with
   `query_shard_exception` (400), as a query OpenSearch rejects, instead of a
   database error (InvenioRDM: invalid query instead of an internal error),

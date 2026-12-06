@@ -32,6 +32,7 @@ from .exceptions import (
     UnsupportedMappingError,
 )
 from .mapping import (
+    FIELD_NAMES_SETTING,
     SORT_FIELDS_SETTING,
     IndexLayout,
     column_value,
@@ -157,6 +158,11 @@ class IndicesClient:
             catalog.templates(conn, "component"),
         )
         settings = merge_settings(settings, normalize_settings(body.get("settings")))
+        if FIELD_NAMES_SETTING not in (settings.get("index") or {}).get("paradedb", {}):
+            # new indices list their documents' text fields (exists queries)
+            settings = merge_settings(
+                settings, {"index": {"paradedb": {FIELD_NAMES_SETTING: True}}}
+            )
         if self.client.sort_fields and not sort_fields(settings):
             settings = merge_settings(
                 settings,
@@ -511,15 +517,17 @@ class IndicesClient:
                 record = self.catalog.get_index(conn, name, for_update=True)
                 assert record is not None
                 settings = merge_settings(record.settings, update)
-                if sort_fields(settings) != sort_fields(record.settings):
-                    layout = translate(
-                        {"mappings": record.mappings, "settings": settings}
-                    )
-                    added, count = self._sync_columns(conn, record, layout, [])
+                layout = translate({"mappings": record.mappings, "settings": settings})
+                # documents with newly listed text fields get their list
+                listed = layout.field_names - self.catalog.layout(record).field_names
+                sources = sorted({layout.fields[p].source for p in listed})
+                if sort_fields(settings) != sort_fields(record.settings) or sources:
+                    added, count = self._sync_columns(conn, record, layout, sources)
                     log.info(
-                        "sort fields updated",
+                        "settings applied",
                         index=name,
                         new_columns=added,
+                        field_names=sorted(listed),
                         reprojected=count,
                     )
                 self.catalog.update_index(conn, name, settings=settings)

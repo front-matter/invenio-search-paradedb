@@ -103,6 +103,7 @@ PUSHED_DOWN = [
     {"range": {"created": {"gte": "2020", "lte": "now"}}},
     {"range": {"period": {"gte": "2020-06-01", "relation": "intersects"}}},
     {"exists": {"field": "pub"}},
+    {"exists": {"field": "title"}},  # text: index.paradedb.field_names
     {
         "bool": {
             "must": [{"match": {"title": "dogs"}}],
@@ -144,7 +145,6 @@ SQL_FALLBACK = [
     {"regexp": {"type": "art.*"}},
     {"range": {"size": {"gte": 0.5}}},  # float values match no numrange
     {"range": {"type": {"gte": "b"}}},  # keyword ranges
-    {"exists": {"field": "title"}},  # exists needs a fast field
     {"term": {"type": {"value": "ARTICLE", "case_insensitive": True}}},
 ]
 

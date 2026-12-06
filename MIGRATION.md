@@ -176,6 +176,23 @@ demand, and `invenio paradedb status` shows both versions. The database user
 must own the extension (on ParadeDB Cloud, ask its support otherwise). Check the
 `pg_search` release notes for whether BM25 indexes need `REINDEX`.
 
+## Upgrading to invenio-search-paradedb 0.4.4
+
+`exists` queries (and `field:*` in query strings) on text fields run in SQL
+over every matching document, which can exceed the database's
+`statement_timeout` on large result sets. Indices created with 0.4.4 avoid
+this: each document lists the text fields it has
+(`index.paradedb.field_names`). For existing indices, list the fields you
+query this way; only the documents containing them are written again:
+
+```bash
+invenio paradedb field-names --field metadata.funding.funder.name
+invenio paradedb field-names           # all text fields: every document
+```
+
+Writing many documents produces WAL in proportion; on a small hosted
+database, start with the fields you need.
+
 ## Upgrading from invenio-search-paradedb 0.1
 
 0.2.0 sorts the fields of the application's sort options from typed, indexed

@@ -82,6 +82,7 @@ works as with OpenSearch. `invenio paradedb …` adds what only ParadeDB has:
 |---|---|
 | `invenio paradedb status [--all]` | `pg_search`'s version in the database and on the server; the indices with their aliases, documents, size and index segments (`--all`: also empty ones) |
 | `invenio paradedb update-extension` | `ALTER EXTENSION pg_search UPDATE` when the server has a newer `pg_search` (needs the extension's owner) |
+| `invenio paradedb field-names [INDEX…] [--field F…]` | lets `exists` queries on text fields of existing indices run in ParadeDB: their documents list the text fields they have (`index.paradedb.field_names`, on by default for new indices); only documents containing the fields are written again |
 | `invenio paradedb sort-fields [INDEX…] [--field F…]` | typed sort columns for existing indices (default: all indices, the sort options' fields) |
 | `invenio paradedb missing SERVICE [--queue] [--limit N]` | records of a service (`records`, `communities`, `users`, …) that are not deleted but missing from its search index; `--queue` sends them to the indexing queue |
 
@@ -133,7 +134,8 @@ can't express on JSON fields runs in SQL instead, so that InvenioRDM keeps
 working:
 
 - queries: `wildcard`, `regexp`, `range` on keywords or decimal numbers,
-  case-insensitive `term`, `exists` on text fields, join queries;
+  case-insensitive `term`, join queries, and `exists` (or `field:*`) on text
+  fields of indices created before 0.4.4 (see `invenio paradedb field-names`);
 - aggregations: types and options `pdb.agg` doesn't support (e.g. `filters`,
   `top_hits`), all aggregations of a search whose query runs in SQL, and
   results ParadeDB refuses or can't give in full.

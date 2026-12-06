@@ -47,6 +47,12 @@ KW_COLUMN = "f_kw"
 # PostgreSQL INDEX_MAX_KEYS (32) minus the key field and seq_no
 MAX_COLUMNS = 30
 SORT_FIELDS_SETTING = "sort_fields"  # index.paradedb.sort_fields
+# index.paradedb.field_names: true (all text fields) or a list of text fields
+# whose presence each document lists under FIELD_NAMES in f_kw, like
+# OpenSearch's _field_names, so that exists queries on them run in ParadeDB
+# (pg_search's exists needs a fast field, which text fields are not).
+FIELD_NAMES_SETTING = "field_names"
+FIELD_NAMES = "_field_names"
 # Marks documents with an open (one-sided) range or several ranges in a range
 # field, at <field>.irregular; their range bounds can't be counted as pairs.
 RANGE_IRREGULAR = "irregular"
@@ -192,6 +198,8 @@ class IndexLayout:
     dynamic_templates: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     sort_columns: dict[str, SortColumn] = field(default_factory=dict)
+    # text fields listed per document under FIELD_NAMES (see field_names)
+    field_names: frozenset[str] = frozenset()
 
     def sort_column(self, path: str, mode: str) -> SortColumn | None:
         """The sort column of ``path`` for ``mode`` (``min``/``max``), if any."""
@@ -238,12 +246,23 @@ class IndexLayout:
             if spec is None:
                 raise MapperParsingError(f"copy_to target [{target}] is not mapped")
             self._emit(spec, value, out)
-        kw = out.get(KW_COLUMN, {})
+        kw = out.setdefault(KW_COLUMN, {})
+        if self.field_names:
+            present = [
+                path
+                for path in sorted(self.field_names)
+                if (spec := scratch.fields.get(path)) is not None
+                and spec.path in out.get(spec.column, {})
+            ]
+            if present:
+                kw[FIELD_NAMES] = present
         for spec in self.fields.values():
             if spec.kind is Kind.RANGE and any(
                 len(kw.get(f"{spec.path}.{bound}", ())) > 1 for bound in ("gte", "lte")
             ):
                 kw[f"{spec.path}.{RANGE_IRREGULAR}"] = [True]  # several ranges
+        if not kw:
+            del out[KW_COLUMN]  # as before: no keyword values, no column value
         projections: dict[str, Any] = {
             column: {k: v[0] if len(v) == 1 else v for k, v in values.items()}
             for column, values in out.items()
@@ -640,7 +659,34 @@ def translate(body: dict[str, Any]) -> IndexLayout:
             f"{MAX_COLUMNS} are supported"
         )
     _add_sort_columns(layout, sort_fields(settings))
+    layout.field_names = _text_fields(layout, field_names(settings))
     return layout
+
+
+def field_names(settings: dict[str, Any]) -> bool | list[str]:
+    """``index.paradedb.field_names`` of normalised settings."""
+    value = (settings.get("index") or {}).get("paradedb", {}).get(FIELD_NAMES_SETTING)
+    if isinstance(value, str):
+        if value.strip().lower() in ("true", "false", ""):
+            return value.strip().lower() == "true"
+        return [v.strip() for v in value.split(",") if v.strip()]
+    if isinstance(value, (list, tuple)):
+        return [str(v) for v in value]
+    return bool(value)
+
+
+def _text_fields(layout: IndexLayout, chosen: bool | list[str]) -> frozenset[str]:
+    """The text fields (outside nested objects) ``chosen`` covers."""
+    if not chosen:
+        return frozenset()
+    text_fields = {
+        path
+        for path, spec in layout.fields.items()
+        if spec.kind is Kind.TEXT and not spec.nested_path
+    }
+    if chosen is True:
+        return frozenset(text_fields)
+    return frozenset(p for p in chosen if p in text_fields)
 
 
 def sort_fields(settings: dict[str, Any]) -> list[str]:
