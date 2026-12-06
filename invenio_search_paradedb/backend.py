@@ -20,6 +20,7 @@ from .client import DISTRIBUTION, ParadeDBClient
 from .config import SEARCH_PARADEDB_MIN_EXTENSION_VERSION, SEARCH_PARADEDB_SCHEMA
 from .exceptions import ConfigurationError
 from .extension import parse_version
+from .fallback import FallbackPolicy
 
 MAPPING_FOLDERS = ("os-v2", "os-v1", "v7")
 
@@ -118,6 +119,7 @@ class ParadeDBBackend(SearchBackend):
             schema=config.get("SEARCH_PARADEDB_SCHEMA", SEARCH_PARADEDB_SCHEMA),
             strict=config.get("SEARCH_PARADEDB_STRICT_QUERIES", True),
             sort_fields=sort_option_fields(config) if sort is None else sort,
+            fallback=FallbackPolicy.from_config(config),
         )
 
     def mappings_subfolder(self, module: str) -> str:

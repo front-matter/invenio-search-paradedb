@@ -19,6 +19,7 @@ from .catalog import Catalog
 from .documents import Documents
 from .exceptions import ExtensionNotInstalledError
 from .extension import installed_version
+from .fallback import FallbackPolicy
 from .indices import IndicesClient
 from .responses import api
 from .search import Searcher
@@ -90,6 +91,7 @@ class ParadeDBClient:
         schema: str,
         strict: bool = True,
         sort_fields: list[str] | None = None,
+        fallback: FallbackPolicy | None = None,
     ) -> None:
         """Create the facade.
 
@@ -99,11 +101,14 @@ class ParadeDBClient:
             (``SEARCH_PARADEDB_STRICT_QUERIES``) instead of ignoring them.
         :param sort_fields: Default ``index.paradedb.sort_fields`` of new
             indices, e.g. ``["-created", "created"]``.
+        :param fallback: How search parts evaluated in SQL are reported and
+            bounded (``SEARCH_PARADEDB_FALLBACK*``); the defaults if ``None``.
         """
         self.engine = engine
         self.schema = schema
         self.strict = strict
         self.sort_fields = list(sort_fields or [])
+        self.fallback = fallback or FallbackPolicy()
         # Evaluate eligible aggregations inside ParadeDB (pdb.agg).
         self.aggregation_pushdown = True
         self.catalog = Catalog(engine, schema)

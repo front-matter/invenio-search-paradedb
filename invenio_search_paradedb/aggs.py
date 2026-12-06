@@ -33,6 +33,7 @@ from sqlalchemy.exc import DBAPIError
 from ._logging import get_logger
 from .datemath import _apply, _round_down, parse_time_zone, resolve, strftime
 from .exceptions import UnsupportedQueryError
+from .fallback import FallbackPolicy
 from .mapping import RANGE_IRREGULAR, FieldSpec, Kind
 from .query import Params, normalize_keyword
 from .source import filter_source, source_params
@@ -63,6 +64,8 @@ METRIC_TYPES = {
     "top_hits",
 }
 _PUSHDOWN_SAVEPOINT = "paradedb_agg"
+_SQL_SAVEPOINT = "paradedb_sql_agg"  # SQL aggregations within the limits
+_QUERY_CANCELED = "57014"  # statement_timeout
 
 # date_histogram on a date_range field: ParadeDB counts the range starts and
 # ends per bucket (range aggregations over the buckets' boundaries)
@@ -275,12 +278,16 @@ class Aggregator:
         now: datetime,
         fetch_docs: Callable[[list[tuple[int, str]]], dict[tuple[int, str], Any]],
         pushdown: bool = True,
+        policy: FallbackPolicy | None = None,
     ) -> None:
         """Bind the aggregator to the matched documents of a search.
 
         :param pushdown: Use ``pdb.agg`` where possible.
+        :param policy: Reports and bounds aggregations computed in SQL.
         """
         self.pushdown = pushdown
+        self.policy = policy or FallbackPolicy()
+        self._refusal = ""  # ParadeDB's last error, for the fallback report
         self.conn = conn
         self.targets = targets
         self.params = params
@@ -303,6 +310,9 @@ class Aggregator:
             return {a.name: self._empty(a) for a in aggs}
         pushdown = [a for a in aggs if self._can_push_down(a)]
         sql = [a for a in aggs if a not in pushdown]
+        if self.pushdown:
+            for cause, names in self._sql_causes(sql).items():
+                self.policy.aggregations(names, cause, self._index)
         if pushdown:
             pushed, refused = self._push_down_safely(pushdown)
             result.update(pushed)
@@ -314,20 +324,128 @@ class Aggregator:
             if widen and self._widen_spans(widen):
                 again, _ = self._push_down_safely(widen)
                 result.update(again)
+            incomplete = [a for a in pushdown if result.get(a.name) is _INCOMPLETE]
+            self.policy.aggregations(
+                [a.name for a in refused],
+                f"ParadeDB refused them: {self._refusal}",
+                self._index,
+                expected=False,
+            )
+            self.policy.aggregations(
+                [a.name for a in incomplete],
+                "ParadeDB's result is incomplete",
+                self._index,
+                expected=False,
+            )
             # results ParadeDB refused or could not give in full go to SQL
-            sql = [*sql, *refused]
-            sql += [a for a in pushdown if result.get(a.name) is _INCOMPLETE]
-        direct = [a for a in sql if a.type in _DIRECT_TYPES and not a.children]
+            sql = [*sql, *refused, *incomplete]
+        if sql:
+            result.update(self._run_sql(sql))
+        return {a.name: result[a.name] for a in aggs}
+
+    @property
+    def _index(self) -> str:
+        return ",".join(t.name for t in self.targets)
+
+    def _sql_causes(self, aggs: list[Agg]) -> dict[str, list[str]]:
+        """Why aggregations aren't pushed down: cause -> names."""
+        causes: dict[str, list[str]] = {}
+        for agg in aggs:
+            if len(self.targets) != 1:
+                cause = "the search spans several indices"
+            elif not self.targets[0].pure:
+                cause = "the query runs in SQL"
+            elif agg.meta:
+                cause = "meta is not supported by ParadeDB"
+            else:
+                cause = f"[{agg.type}] with these options is not supported by ParadeDB"
+            causes.setdefault(cause, []).append(agg.name)
+        return causes
+
+    def _run_sql(self, aggs: list[Agg]) -> dict[str, Any]:
+        """Evaluate ``aggs`` in SQL, within the policy's limits.
+
+        Over more matched documents than ``max_rows``, or past ``timeout``,
+        the aggregations are returned empty. A savepoint undoes the timeout
+        and the temporary tables afterwards.
+        """
+        limits = self.policy.max_rows is not None or self.policy.timeout_ms
+        if limits:
+            matched = self._start_sql_limits()
+            if matched is not None:
+                self.conn.execute(text(f"ROLLBACK TO SAVEPOINT {_SQL_SAVEPOINT}"))
+                self.policy.limited(
+                    [a.name for a in aggs],
+                    "exceed SEARCH_PARADEDB_FALLBACK_MAX_ROWS (over "
+                    f"{self.policy.max_rows:,} matching documents in SQL)",
+                    self._index,
+                )
+                return {a.name: self._empty(a) for a in aggs}
+        try:
+            result = self._evaluate_sql(aggs)
+        except DBAPIError as exc:
+            if not limits or getattr(exc.orig, "pgcode", None) != _QUERY_CANCELED:
+                raise
+            self.conn.execute(text(f"ROLLBACK TO SAVEPOINT {_SQL_SAVEPOINT}"))
+            self.policy.limited(
+                [a.name for a in aggs],
+                "exceed SEARCH_PARADEDB_FALLBACK_TIMEOUT (over "
+                f"{self.policy.timeout_ms} ms in SQL)",
+                self._index,
+            )
+            return {a.name: self._empty(a) for a in aggs}
+        if limits:
+            self.conn.execute(text(f"ROLLBACK TO SAVEPOINT {_SQL_SAVEPOINT}"))
+        return result
+
+    def _start_sql_limits(self) -> int | None:
+        """Set the savepoint and the timeout, and count matched documents.
+
+        Returns the count if it exceeds ``max_rows``, else ``None``.
+        """
+        timeout = self.policy.timeout_ms
+        columns = ["s.setting"]
+        if timeout:
+            # never raise a lower statement_timeout of the session
+            columns.append(
+                "set_config('statement_timeout', CASE WHEN s.setting::bigint = 0 "
+                f"OR s.setting::bigint > {timeout} THEN '{timeout}' "
+                "ELSE s.setting END, true)"
+            )
+        cap = self.policy.max_rows
+        if cap is not None:
+            matched = " UNION ALL ".join(
+                f"(SELECT 1 FROM {t.table} AS t WHERE {t.where})" for t in self.targets
+            )
+            columns.append(
+                f"(SELECT count(*) FROM (SELECT 1 FROM ({matched}) AS m "
+                f"LIMIT {int(cap) + 1}) AS c)"
+            )
+        row = self.conn.execute(
+            text(
+                f"SAVEPOINT {_SQL_SAVEPOINT}; SELECT {', '.join(columns)} "
+                "FROM pg_settings AS s WHERE s.name = 'statement_timeout'"
+            ),
+            self.params.values,
+        ).one()
+        if cap is not None and row[-1] > cap:
+            return int(row[-1])
+        return None
+
+    def _evaluate_sql(self, aggs: list[Agg]) -> dict[str, Any]:
+        """Evaluate ``aggs`` with the SQL engine."""
+        result: dict[str, Any] = {}
+        direct = [a for a in aggs if a.type in _DIRECT_TYPES and not a.children]
         if direct:
             result.update(self._evaluate_direct(direct))
-        sql = [a for a in sql if a not in direct]
-        if sql:
-            self._collect(sql)
+        rest = [a for a in aggs if a not in direct]
+        if rest:
+            self._collect(rest)
             self._materialise()
-            for agg in sql:
+            for agg in rest:
                 values = self._evaluate(agg, "_aggm", [])
                 result[agg.name] = values.get((), self._empty(agg))
-        return {a.name: result[a.name] for a in aggs}
+        return result
 
     # -- field helpers -------------------------------------------------------
 
@@ -545,7 +663,8 @@ class Aggregator:
             try:
                 result = self._push_down(chosen)
             except DBAPIError as exc:
-                log.debug("pdb.agg refused", error=str(exc.orig).splitlines()[0])
+                self._refusal = str(exc.orig).splitlines()[0]
+                log.debug("pdb.agg refused", error=self._refusal)
                 self.conn.execute(text(f"ROLLBACK TO SAVEPOINT {_PUSHDOWN_SAVEPOINT}"))
                 native_failed = native_failed or (bool(filtering) and not filter_here)
                 continue

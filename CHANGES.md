@@ -1,5 +1,20 @@
 # Changes
 
+## Unreleased
+
+- Searches report and bound the parts that run in SQL instead of inside
+  ParadeDB (see "SQL fallbacks" in the README):
+  - `SEARCH_PARADEDB_FALLBACK` (`"warn"`): aggregations ParadeDB refuses, or
+    whose result is incomplete, are logged at WARNING (once per process and
+    cause), not DEBUG; `"error"` rejects searches that need SQL (for tests),
+    `"allow"` logs at DEBUG only.
+  - `SEARCH_PARADEDB_ALLOW_EXPENSIVE_QUERIES` (`True`): `False` rejects
+    queries that run in SQL, like OpenSearch's `search.allow_expensive_queries`.
+  - `SEARCH_PARADEDB_FALLBACK_MAX_ROWS` (100,000) and
+    `SEARCH_PARADEDB_FALLBACK_TIMEOUT` (`"10s"`): aggregations computed in SQL
+    over more matching documents, or running longer, are returned empty with a
+    warning instead of loading the database server.
+
 ## 0.3.3 (2026-12-06)
 
 - Dates before the year 1000 are written with four-digit years on Linux too

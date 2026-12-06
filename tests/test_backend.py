@@ -187,3 +187,13 @@ def test_build_client_separate_search_database() -> None:
 def test_sort_fields_from_config(config: dict, expected: list[str]) -> None:
     app = _search_app(SQLALCHEMY_DATABASE_URI="postgresql+psycopg2://u:p@h/r", **config)
     assert app.extensions["invenio-search"].client.sort_fields == expected
+
+
+def test_fallback_policy_from_config() -> None:
+    app = _search_app(
+        SQLALCHEMY_DATABASE_URI="postgresql+psycopg2://u:p@h/r",
+        SEARCH_PARADEDB_FALLBACK="error",
+        SEARCH_PARADEDB_FALLBACK_MAX_ROWS=500,
+    )
+    policy = app.extensions["invenio-search"].client.fallback
+    assert (policy.mode, policy.max_rows, policy.timeout_ms) == ("error", 500, 10_000)

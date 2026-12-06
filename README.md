@@ -100,6 +100,40 @@ instead.
 | `SEARCH_PARADEDB_STRICT_QUERIES` | `True` | Raise on unsupported query DSL |
 | `SEARCH_PARADEDB_SORT_FIELDS` | `None` (fields of all `*_SORT_OPTIONS`) | Fields new indices sort from typed, indexed columns, e.g. `["-created", "created"]` |
 | `SEARCH_PARADEDB_UPDATE_EXTENSION` | `False` | Run `ALTER EXTENSION pg_search UPDATE` at startup when the database's extension is older than the server's library (needs extension owner or superuser) |
+| `SEARCH_PARADEDB_FALLBACK` | `"warn"` | `"allow"`, `"warn"` or `"error"`: how search parts that run in SQL are reported (see below) |
+| `SEARCH_PARADEDB_ALLOW_EXPENSIVE_QUERIES` | `True` | `False` rejects queries ParadeDB can't run itself, like OpenSearch's `search.allow_expensive_queries` |
+| `SEARCH_PARADEDB_FALLBACK_MAX_ROWS` | `100000` | Aggregations computed in SQL over more matching documents are returned empty |
+| `SEARCH_PARADEDB_FALLBACK_TIMEOUT` | `"10s"` | Aggregations computed in SQL that run longer are returned empty |
+
+## SQL fallbacks
+
+Most searches run inside ParadeDB: queries as Tantivy queries, sorted
+searches with its Top K scan, aggregations with `pdb.agg`. What pg_search
+can't express on JSON fields runs in SQL instead, so that InvenioRDM keeps
+working:
+
+- queries: `wildcard`, `regexp`, `range` on keywords or decimal numbers,
+  case-insensitive `term`, `exists` on text fields, join queries;
+- aggregations: types and options `pdb.agg` doesn't support (e.g. `filters`,
+  `top_hits`), all aggregations of a search whose query runs in SQL, and
+  results ParadeDB refuses or can't give in full.
+
+A condition checked on the documents ParadeDB found is cheap. Aggregations
+computed in SQL read every matching document; over many documents that is
+slow and takes memory on the database server. Therefore:
+
+- `SEARCH_PARADEDB_FALLBACK = "warn"` (default) logs unexpected fallbacks
+  (ParadeDB refused an aggregation, or its result was incomplete) at WARNING,
+  once per process and cause; planned ones at DEBUG. `"allow"` logs all at
+  DEBUG. `"error"` rejects every search that needs SQL with a 400 error, to
+  find fallbacks in tests and development.
+- `SEARCH_PARADEDB_ALLOW_EXPENSIVE_QUERIES = False` rejects queries that run
+  in SQL, with OpenSearch's error message for `search.allow_expensive_queries`.
+- Aggregations computed in SQL over more than
+  `SEARCH_PARADEDB_FALLBACK_MAX_ROWS` matching documents, or running longer
+  than `SEARCH_PARADEDB_FALLBACK_TIMEOUT`, are returned empty with a warning;
+  the hits are still returned. A lower `statement_timeout` of the session is
+  kept.
 
 ## Sorting
 

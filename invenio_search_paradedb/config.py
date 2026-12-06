@@ -25,6 +25,31 @@ If ``False``, unsupported clauses are logged at WARNING level and dropped,
 which may broaden results. Keep ``True`` outside of experimentation.
 """
 
+SEARCH_PARADEDB_FALLBACK: str = "warn"
+"""What happens when part of a search runs in SQL instead of inside ParadeDB.
+
+``"allow"`` logs it at DEBUG; ``"warn"`` logs unexpected fallbacks (ParadeDB
+refused an aggregation, or its result was incomplete) at WARNING, once per
+process and cause; ``"error"`` rejects every search that needs SQL with a
+400 error, to find fallbacks in tests and development.
+"""
+
+SEARCH_PARADEDB_ALLOW_EXPENSIVE_QUERIES: bool = True
+"""``False`` rejects queries ParadeDB can't run itself (``wildcard``,
+``regexp`` and some ``range``, ``term`` and ``exists`` queries on JSON
+fields), like OpenSearch's ``search.allow_expensive_queries``."""
+
+SEARCH_PARADEDB_FALLBACK_MAX_ROWS: int | None = 100_000
+"""Aggregations computed in SQL over more matching documents are returned
+empty, with a warning, instead of loading the database server. ``None``: no
+limit."""
+
+SEARCH_PARADEDB_FALLBACK_TIMEOUT: int | str | None = "10s"
+"""Aggregations computed in SQL that run longer are returned empty, with a
+warning (``statement_timeout`` for those statements; a lower session timeout
+is kept). A duration like ``"10s"`` or milliseconds; ``None`` or 0: no limit.
+"""
+
 SEARCH_PARADEDB_SORT_FIELDS: list[str] | None = None
 """Fields that new indices sort from typed, indexed columns.
 

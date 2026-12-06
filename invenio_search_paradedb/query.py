@@ -286,6 +286,8 @@ class QueryCompiler:
         self.now = now
         self.strict = strict
         self.table = table
+        # clauses evaluated in SQL, e.g. "wildcard [title]" (FallbackPolicy)
+        self.fallbacks: list[str] = []
 
     # -- helpers -------------------------------------------------------------
 
@@ -371,7 +373,12 @@ class QueryCompiler:
         handler = getattr(self, f"q_{name}", None)
         if handler is None:
             return self.unsupported(f"query [{name}]")
-        return handler(body or {})
+        before = len(self.fallbacks)
+        node = handler(body or {})
+        if node.sql is not None and len(self.fallbacks) == before:
+            # this clause, not one of its sub-queries, needs SQL
+            self.fallbacks.append(f"{name} [{_clause_field(body)}]")
+        return node
 
     # -- compound queries ------------------------------------------------------
 
@@ -1276,3 +1283,12 @@ def disjunction(nodes: list[Node], tie_breaker: float) -> Node:
             f"{float(tie_breaker)})"
         )
     return combine([], [], nodes, [], 1)
+
+
+def _clause_field(body: Any) -> str:
+    """The field a leaf query clause is on, for messages."""
+    if not isinstance(body, dict):
+        return ""
+    if isinstance(body.get("field"), str):
+        return body["field"]
+    return next((k for k in body if not k.startswith("_") and k != "boost"), "")

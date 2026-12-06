@@ -254,6 +254,7 @@ class Searcher:
                     if body.get("post_filter")
                     else None
                 )
+                self.client.fallback.query(compiler.fallbacks, name)
             except (UnsupportedQueryError, MapperParsingError) as exc:
                 raise search_error(
                     400, "query_shard_exception", str(exc), index=name
@@ -861,6 +862,7 @@ class Searcher:
             now,
             fetch_docs,
             pushdown=self.client.aggregation_pushdown,
+            policy=self.client.fallback,
         ).run(aggs)
 
     def _response(
